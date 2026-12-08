@@ -1,0 +1,6 @@
+{
+  "name": "CivicPulse AI",
+  "description": "Civic grievance redressal platform with managed citizen and officer identities, multi-level escalation management, dynamic Estimated Time to Resolve (ETR), Gemini AI triage, and bilingual English/Telugu tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

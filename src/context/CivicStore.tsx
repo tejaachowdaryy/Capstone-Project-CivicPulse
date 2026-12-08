@@ -1,0 +1,1456 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import type {
+  AdminLevel,
+  AiTriageResult,
+  AppNotification,
+  AuditLogEntry,
+  CitizenFeedback,
+  CitizenProfile,
+  Complaint,
+  ComplaintCategory,
+  ComplaintStatus,
+  Department,
+  EscalationRecord,
+  Language,
+  OfficerProfile,
+  Severity,
+  SystemConfig,
+  ViewerRole,
+} from '../types/civic';
+import {
+  buildInitialDemoState,
+  DEMO_CITIZENS,
+  DEMO_OFFICERS,
+  INITIAL_SYSTEM_CONFIG,
+  PHOTO_ASSETS,
+} from '../data/demoSeed';
+import { calculateDynamicEtr, computeSlaDeadlines } from '../engines/etrEngine';
+import {
+  createEscalationRecord,
+  evaluateAutoEscalation,
+  findReceivingOfficer,
+  getNextEscalationLevel,
+} from '../engines/escalationEngine';
+import {
+  autoAssignInitialOfficer,
+  computePriorityScore,
+  routeDepartmentForCategory,
+} from '../engines/priorityAndSurgeEngine';
+import {
+  fetchUserCloudComplaints,
+  persistComplaintToCloud,
+  persistConfigAndAuditToCloud,
+  persistEscalationToCloud,
+  signInWithGoogle,
+  signOutUser,
+  subscribeToAuth,
+  testConnection,
+} from '../lib/firebase';
+
+const STORAGE_KEY = 'civicpulse_state_v1';
+
+interface PersistedState {
+  citizens: CitizenProfile[];
+  officers: OfficerProfile[];
+  complaints: Complaint[];
+  escalations: EscalationRecord[];
+  config: SystemConfig;
+  auditLogs: AuditLogEntry[];
+  notifications: AppNotification[];
+}
+
+export interface SubmitComplaintInput {
+  title: string;
+  description: string;
+  language: Language;
+  category: ComplaintCategory;
+  severity: Severity;
+  publicHealthSafetyRisk: boolean;
+  locality: string;
+  ward: string;
+  municipality: string;
+  district: string;
+  evidencePhotoUrl?: string;
+  aiTriage?: AiTriageResult;
+}
+
+interface CivicContextValue {
+  language: Language;
+  setLanguage: (lang: Language) => void;
+  viewerRole: ViewerRole;
+  setViewerRole: (role: ViewerRole) => void;
+  activeCitizen: CitizenProfile;
+  activeOfficer: OfficerProfile;
+  setActiveCitizenId: (id: string) => void;
+  setActiveOfficerId: (id: string) => void;
+  citizens: CitizenProfile[];
+  officers: OfficerProfile[];
+  complaints: Complaint[];
+  escalations: EscalationRecord[];
+  config: SystemConfig;
+  auditLogs: AuditLogEntry[];
+  notifications: AppNotification[];
+  firebaseUser: User | null;
+  authReady: boolean;
+  cloudError: string | null;
+  handleGoogleSignIn: () => Promise<void>;
+  handleGoogleSignOut: () => Promise<void>;
+  submitComplaint: (input: SubmitComplaintInput) => Complaint;
+  acceptComplaint: (complaintId: string) => void;
+  assignOfficerAndStaff: (complaintId: string, officerId: string, fieldStaffName: string) => void;
+  updateComplaintStatus: (
+    complaintId: string,
+    newStatus: ComplaintStatus,
+    note: string,
+    options?: {
+      onHoldReason?: string;
+      inspectionAdditionalHours?: number;
+      resolutionPhotoUrl?: string;
+    }
+  ) => void;
+  manualEscalateComplaint: (complaintId: string, reason: string, targetLevel?: AdminLevel) => void;
+  citizenRequestEscalation: (complaintId: string, reason: string) => void;
+  acknowledgeEscalation: (escalationId: string, actionNote: string) => void;
+  submitCitizenFeedback: (complaintId: string, feedback: Omit<CitizenFeedback, 'submittedAt'>) => void;
+  reopenComplaint: (complaintId: string, reason: string) => void;
+  runAutoEscalationSweep: () => number;
+  updateSystemConfig: (nextConfig: SystemConfig, section: string, summary: string, prevSummary?: string, newSummary?: string) => void;
+  updateOfficerProfile: (officer: OfficerProfile) => void;
+  markNotificationRead: (notificationId: string) => void;
+  resetDemoData: () => void;
+}
+
+const CivicContext = createContext<CivicContextValue | null>(null);
+
+function loadInitialState(): PersistedState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as PersistedState;
+      if (parsed && Array.isArray(parsed.complaints) && parsed.config) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fallback to clean seed
+  }
+  const seed = buildInitialDemoState();
+  return {
+    citizens: DEMO_CITIZENS,
+    officers: DEMO_OFFICERS,
+    complaints: seed.complaints,
+    escalations: seed.escalations,
+    config: INITIAL_SYSTEM_CONFIG,
+    auditLogs: seed.auditLogs,
+    notifications: seed.notifications,
+  };
+}
+
+export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, setState] = useState<PersistedState>(() => loadInitialState());
+  const [language, setLanguage] = useState<Language>('en');
+  const [viewerRole, setViewerRole] = useState<ViewerRole>('citizen');
+  const [activeCitizenId, setActiveCitizenId] = useState<string>(DEMO_CITIZENS[0].citizenId);
+  const [activeOfficerId, setActiveOfficerId] = useState<string>(DEMO_OFFICERS[0].officerId);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore storage quota errors in demo mode
+    }
+  }, [state]);
+
+  useEffect(() => {
+    testConnection().catch(() => {});
+    const unsub = subscribeToAuth(async (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user) {
+        try {
+          const cloudComplaints = await fetchUserCloudComplaints(user.uid);
+          if (cloudComplaints.length > 0) {
+            setState((prev) => {
+              const existingIds = new Set(prev.complaints.map((c) => c.complaintId));
+              const merged = [
+                ...cloudComplaints.filter((c) => !existingIds.has(c.complaintId)),
+                ...prev.complaints,
+              ];
+              return { ...prev, complaints: merged };
+            });
+          }
+        } catch (err) {
+          setCloudError(err instanceof Error ? err.message : 'Unable to sync cloud records');
+        }
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Automatically pick matching officer persona when switching officer role
+  useEffect(() => {
+    if (viewerRole === 'ward_officer') {
+      const wardOff = state.officers.find((o) => o.adminLevel === 'ward' && o.active);
+      if (wardOff) setActiveOfficerId(wardOff.officerId);
+    } else if (viewerRole === 'municipal_officer') {
+      const muniOff = state.officers.find((o) => o.adminLevel === 'municipal' && o.active);
+      if (muniOff) setActiveOfficerId(muniOff.officerId);
+    } else if (viewerRole === 'district_officer') {
+      const distOff = state.officers.find((o) => o.adminLevel === 'district' && o.active);
+      if (distOff) setActiveOfficerId(distOff.officerId);
+    }
+  }, [viewerRole, state.officers]);
+
+  const activeCitizen = useMemo(() => {
+    const base =
+      state.citizens.find((c) => c.citizenId === activeCitizenId) ?? state.citizens[0];
+    if (firebaseUser && viewerRole === 'citizen') {
+      return {
+        ...base,
+        uid: firebaseUser.uid,
+        fullName: firebaseUser.displayName || base.fullName,
+        email: firebaseUser.email || base.email,
+      };
+    }
+    return base;
+  }, [state.citizens, activeCitizenId, firebaseUser, viewerRole]);
+
+  const activeOfficer = useMemo(() => {
+    return state.officers.find((o) => o.officerId === activeOfficerId) ?? state.officers[0];
+  }, [state.officers, activeOfficerId]);
+
+  const getCurrentActor = (): { name: string; role: string; uid: string } => {
+    if (viewerRole === 'citizen') {
+      return { name: activeCitizen.fullName, role: 'Citizen', uid: activeCitizen.uid };
+    }
+    if (viewerRole === 'admin') {
+      return {
+        name: firebaseUser?.displayName || 'N. Chandrasekhar (DEMO DATA)',
+        role: 'Administrator',
+        uid: firebaseUser?.uid || 'demo-admin',
+      };
+    }
+    return {
+      name: activeOfficer.fullName,
+      role: activeOfficer.designation,
+      uid: activeOfficer.uid,
+    };
+  };
+
+  const countPendingInDept = (complaints: Complaint[], department: Department): number => {
+    return complaints.filter(
+      (c) => c.department === department && c.status !== 'Resolved' && c.status !== 'Closed'
+    ).length;
+  };
+
+  const recalculateComplaintEtr = (
+    complaint: Complaint,
+    allComplaints: Complaint[],
+    config: SystemConfig,
+    reason: string,
+    triggeredBy: string,
+    now: Date = new Date()
+  ): Complaint => {
+    const pendingInDepartment = countPendingInDept(allComplaints, complaint.department);
+    const etr = calculateDynamicEtr({
+      category: complaint.category,
+      severity: complaint.severity,
+      priorityScore: complaint.priorityScore,
+      department: complaint.department,
+      status: complaint.status,
+      pendingInDepartment,
+      isEscalated: complaint.isEscalated,
+      onHoldReason: complaint.onHoldReason,
+      inspectionAdditionalHours: complaint.inspectionAdditionalHours,
+      assignedOfficerId: complaint.assignedOfficerId,
+      submittedAt: complaint.submittedAt,
+      slaResolutionDeadline: complaint.slaResolutionDeadline,
+      now,
+      allComplaints,
+      config,
+      isDemoData: complaint.isDemoData,
+    });
+
+    const changed =
+      etr.etrDate !== complaint.etrDate ||
+      etr.etrHoursRemaining !== complaint.etrHoursRemaining ||
+      etr.etrQuality !== complaint.etrQuality;
+
+    const nextHistory = changed
+      ? [
+          ...complaint.etrHistory,
+          {
+            id: `ETRH-${Date.now().toString(36)}-${Math.floor(10 + Math.random() * 89)}`,
+            timestamp: now.toISOString(),
+            previousEtrDate: complaint.etrDate,
+            newEtrDate: etr.etrDate,
+            previousHoursRemaining: complaint.etrHoursRemaining,
+            newHoursRemaining: etr.etrHoursRemaining,
+            quality: etr.etrQuality,
+            reason,
+            triggeredBy,
+          },
+        ]
+      : complaint.etrHistory;
+
+    return {
+      ...complaint,
+      etrDate: etr.etrDate,
+      etrHoursRemaining: etr.etrHoursRemaining,
+      etrQuality: etr.etrQuality,
+      etrFactors: etr.etrFactors,
+      etrIsIllustrative: etr.etrIsIllustrative,
+      etrLastRecalculatedAt: now.toISOString(),
+      delayStatus: etr.delayStatus,
+      etrHistory: nextHistory,
+    };
+  };
+
+  const submitComplaint = (input: SubmitComplaintInput): Complaint => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const department = routeDepartmentForCategory(input.category);
+    const sla = computeSlaDeadlines(input.category, input.severity, nowIso, state.config);
+    const initialOfficer = autoAssignInitialOfficer(
+      department,
+      input.ward,
+      input.municipality,
+      state.officers
+    );
+
+    const sameWardActiveCount = state.complaints.filter(
+      (c) =>
+        c.ward === input.ward &&
+        c.category === input.category &&
+        c.status !== 'Resolved' &&
+        c.status !== 'Closed'
+    ).length;
+
+    const isCriticalImmediate =
+      input.severity === 'Critical' && state.config.escalationRules.criticalImmediateEscalate;
+
+    const priority = computePriorityScore({
+      severity: input.severity,
+      publicHealthSafetyRisk: input.publicHealthSafetyRisk,
+      isEscalated: isCriticalImmediate,
+      wardActiveSameCategoryCount: sameWardActiveCount + 1,
+      isOverdue: false,
+    });
+
+    const pendingInDepartment = countPendingInDept(state.complaints, department) + 1;
+    const isGenuineRecord = Boolean(firebaseUser);
+
+    const etr = calculateDynamicEtr({
+      category: input.category,
+      severity: input.severity,
+      priorityScore: priority.score,
+      department,
+      status: 'Submitted',
+      pendingInDepartment,
+      isEscalated: isCriticalImmediate,
+      assignedOfficerId: initialOfficer?.officerId,
+      submittedAt: nowIso,
+      slaResolutionDeadline: sla.slaResolutionDeadline,
+      now,
+      allComplaints: state.complaints,
+      config: state.config,
+      isDemoData: !isGenuineRecord,
+    });
+
+    const complaintId = `CMP-2026-${Math.floor(2000 + Math.random() * 7999)}`;
+    const timeline: Complaint['timeline'] = [
+      {
+        id: `TL-${Date.now()}-1`,
+        timestamp: nowIso,
+        type: 'submitted',
+        title: 'Complaint Submitted by Citizen',
+        description: `Reported by ${activeCitizen.fullName} (${activeCitizen.citizenId}) in ${input.ward}, ${input.municipality}.`,
+        actorName: activeCitizen.fullName,
+        actorRole: 'Citizen',
+      },
+    ];
+
+    if (input.aiTriage) {
+      timeline.push({
+        id: `TL-${Date.now()}-2`,
+        timestamp: nowIso,
+        type: 'ai_triage',
+        title: 'Gemini AI Triage & Department Routing',
+        description: `${input.aiTriage.explainabilitySummary} Routed to ${department}.`,
+        actorName: 'CivicPulse AI Engine',
+        actorRole: 'AI Triage',
+      });
+    }
+
+    let createdComplaint: Complaint = {
+      complaintId,
+      ownerUid: firebaseUser?.uid ?? activeCitizen.uid,
+      citizenId: activeCitizen.citizenId,
+      citizenName: activeCitizen.fullName,
+      title: input.title.trim(),
+      description: input.description.trim(),
+      language: input.language,
+      category: input.category,
+      severity: input.severity,
+      publicHealthSafetyRisk: input.publicHealthSafetyRisk,
+      priorityScore: priority.score,
+      priorityExplanation: priority.explanation,
+      department,
+      district: input.district,
+      municipality: input.municipality,
+      ward: input.ward,
+      locality: input.locality.trim(),
+      assignedOfficerId: initialOfficer?.officerId,
+      assignedOfficerName: initialOfficer?.fullName,
+      assignedOfficerDesignation: initialOfficer?.designation,
+      status: 'Submitted',
+      escalationLevel: isCriticalImmediate ? 'municipal' : 'ward',
+      isEscalated: isCriticalImmediate,
+      requiresImmediateSafetyReview: input.severity === 'Critical' || input.publicHealthSafetyRisk,
+      submittedAt: nowIso,
+      updatedAt: nowIso,
+      slaResponseDeadline: sla.slaResponseDeadline,
+      slaResolutionDeadline: sla.slaResolutionDeadline,
+      etrDate: etr.etrDate,
+      etrHoursRemaining: etr.etrHoursRemaining,
+      etrQuality: etr.etrQuality,
+      etrFactors: etr.etrFactors,
+      etrIsIllustrative: etr.etrIsIllustrative,
+      etrLastRecalculatedAt: nowIso,
+      delayStatus: etr.delayStatus,
+      followUpCount: 0,
+      latestUpdate: isCriticalImmediate
+        ? 'Critical hazard flagged for immediate human review and escalated to senior municipal officer.'
+        : `Automatically routed to ${department}${
+            initialOfficer ? ` (${initialOfficer.fullName}, ${initialOfficer.designation})` : ''
+          }.`,
+      evidencePhotos: input.evidencePhotoUrl ? [input.evidencePhotoUrl] : [],
+      resolutionPhotos: [],
+      aiTriage: input.aiTriage,
+      timeline,
+      etrHistory: [
+        {
+          id: `ETRH-${Date.now()}-1`,
+          timestamp: nowIso,
+          previousEtrDate: null,
+          newEtrDate: etr.etrDate,
+          previousHoursRemaining: null,
+          newHoursRemaining: etr.etrHoursRemaining,
+          quality: etr.etrQuality,
+          reason: `Initial ETR computed from ${input.severity} ${input.category} baseline, ${department} queue (${pendingInDepartment} pending), and resource capacity.`,
+          triggeredBy: 'Submission',
+        },
+      ],
+      isDemoData: !isGenuineRecord,
+    };
+
+    const newEscalations: EscalationRecord[] = [];
+    const newNotifications: AppNotification[] = [];
+
+    // Check immediate critical escalation or ETR > SLA escalation
+    const autoCandidate = evaluateAutoEscalation(
+      { ...createdComplaint, escalationLevel: 'ward' },
+      state.escalations,
+      state.config,
+      now
+    );
+
+    if (autoCandidate) {
+      const escRec = createEscalationRecord({
+        complaint: createdComplaint,
+        fromLevel: autoCandidate.fromLevel,
+        toLevel: autoCandidate.toLevel,
+        reason: autoCandidate.reason,
+        triggerType: autoCandidate.triggerType,
+        initiatedByName: 'CivicPulse Escalation Engine',
+        initiatedByRole: 'System Policy',
+        breachKey: autoCandidate.breachKey,
+        officers: state.officers,
+        config: state.config,
+        now,
+      });
+      newEscalations.push(escRec);
+      createdComplaint = {
+        ...createdComplaint,
+        isEscalated: true,
+        escalationLevel: autoCandidate.toLevel,
+        timeline: [
+          ...createdComplaint.timeline,
+          {
+            id: `TL-${Date.now()}-esc`,
+            timestamp: nowIso,
+            type: 'escalation',
+            title:
+              autoCandidate.triggerType === 'critical_auto'
+                ? 'Immediate Critical Escalation Flagged'
+                : 'Proactive Escalation Triggered (ETR Exceeds SLA)',
+            description: `${autoCandidate.reason} Routed to ${escRec.receivingOfficerName} (${escRec.receivingOfficerDesignation}).`,
+            actorName: 'CivicPulse Escalation Engine',
+            actorRole: 'System Policy',
+            metadata: {
+              fromLevel: autoCandidate.fromLevel,
+              toLevel: autoCandidate.toLevel,
+              receivingOfficerName: escRec.receivingOfficerName,
+              escalationReason: autoCandidate.reason,
+              currentAction: escRec.currentAction,
+            },
+          },
+        ],
+      };
+
+      if (state.config.notifications.notifyReceivingOfficerOnEscalation) {
+        newNotifications.push({
+          notificationId: `NOTIF-${Date.now()}`,
+          recipientRole:
+            autoCandidate.toLevel === 'district' ? 'district_officer' : 'municipal_officer',
+          recipientOfficerId: escRec.receivingOfficerId,
+          complaintId,
+          title:
+            autoCandidate.triggerType === 'critical_auto'
+              ? `Critical Hazard Escalation: ${complaintId}`
+              : `Proactive Escalation: ${complaintId}`,
+          message: `${createdComplaint.title} — ${autoCandidate.reason}`,
+          severity: autoCandidate.triggerType === 'critical_auto' ? 'critical' : 'warning',
+          read: false,
+          createdAt: nowIso,
+        });
+      }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      complaints: [createdComplaint, ...prev.complaints],
+      escalations: [...newEscalations, ...prev.escalations],
+      notifications: [...newNotifications, ...prev.notifications],
+    }));
+
+    if (firebaseUser) {
+      persistComplaintToCloud(createdComplaint).catch((err) =>
+        setCloudError(err instanceof Error ? err.message : 'Cloud write error')
+      );
+      newEscalations.forEach((esc) => {
+        persistEscalationToCloud(esc).catch(() => {});
+      });
+    }
+
+    return createdComplaint;
+  };
+
+  const acceptComplaint = (complaintId: string) => {
+    const actor = getCurrentActor();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    setState((prev) => {
+      const updatedComplaints = prev.complaints.map((c) => {
+        if (c.complaintId !== complaintId) return c;
+        const assignedOfficer =
+          c.assignedOfficerId
+            ? prev.officers.find((o) => o.officerId === c.assignedOfficerId)
+            : activeOfficer;
+
+        let next: Complaint = {
+          ...c,
+          status: 'Accepted',
+          acceptedAt: nowIso,
+          updatedAt: nowIso,
+          assignedOfficerId: assignedOfficer?.officerId ?? activeOfficer.officerId,
+          assignedOfficerName: assignedOfficer?.fullName ?? activeOfficer.fullName,
+          assignedOfficerDesignation: assignedOfficer?.designation ?? activeOfficer.designation,
+          latestUpdate: `Accepted by ${actor.name} (${actor.role}). Inspection and scheduling underway.`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'accepted',
+              title: 'Complaint Accepted by Officer',
+              description: `${actor.name} (${actor.role}) accepted responsibility and verified scope.`,
+              actorName: actor.name,
+              actorRole: actor.role,
+            },
+          ],
+        };
+        next = recalculateComplaintEtr(
+          next,
+          prev.complaints,
+          prev.config,
+          `Complaint accepted by ${actor.name}; intake overhead removed.`,
+          'Complaint Accepted',
+          now
+        );
+        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        return next;
+      });
+
+      const notif: AppNotification = {
+        notificationId: `NOTIF-${Date.now()}`,
+        recipientRole: 'citizen',
+        complaintId,
+        title: `Complaint Accepted: ${complaintId}`,
+        message: `${actor.name} (${actor.role}) accepted your complaint and updated the ETR.`,
+        severity: 'info',
+        read: false,
+        createdAt: nowIso,
+      };
+
+      return {
+        ...prev,
+        complaints: updatedComplaints,
+        notifications: prev.config.notifications.notifyCitizenOnStatusChange
+          ? [notif, ...prev.notifications]
+          : prev.notifications,
+      };
+    });
+  };
+
+  const assignOfficerAndStaff = (
+    complaintId: string,
+    officerId: string,
+    fieldStaffName: string
+  ) => {
+    const actor = getCurrentActor();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    setState((prev) => {
+      const targetOfficer = prev.officers.find((o) => o.officerId === officerId);
+      if (!targetOfficer) return prev;
+
+      const updatedComplaints = prev.complaints.map((c) => {
+        if (c.complaintId !== complaintId) return c;
+        let next: Complaint = {
+          ...c,
+          department:
+            targetOfficer.department === 'General Administration'
+              ? c.department
+              : targetOfficer.department,
+          assignedOfficerId: targetOfficer.officerId,
+          assignedOfficerName: targetOfficer.fullName,
+          assignedOfficerDesignation: targetOfficer.designation,
+          fieldStaffName: fieldStaffName.trim() || c.fieldStaffName,
+          status: c.status === 'Submitted' || c.status === 'Accepted' ? 'Assigned' : c.status,
+          acceptedAt: c.acceptedAt ?? nowIso,
+          updatedAt: nowIso,
+          latestUpdate: `Assigned to ${targetOfficer.fullName} (${targetOfficer.designation})${
+            fieldStaffName.trim() ? ` with field staff ${fieldStaffName.trim()}` : ''
+          }.`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'assigned',
+              title: 'Officer & Field Staff Assigned',
+              description: `Assigned to ${targetOfficer.fullName} (${targetOfficer.designation})${
+                fieldStaffName.trim() ? `; Field Staff: ${fieldStaffName.trim()}` : ''
+              }.`,
+              actorName: actor.name,
+              actorRole: actor.role,
+            },
+          ],
+        };
+        next = recalculateComplaintEtr(
+          next,
+          prev.complaints,
+          prev.config,
+          `Assigned to ${targetOfficer.fullName} (${targetOfficer.designation}); routing overhead reduced and estimate quality upgraded.`,
+          'Officer Assignment',
+          now
+        );
+        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        return next;
+      });
+
+      return { ...prev, complaints: updatedComplaints };
+    });
+  };
+
+  const updateComplaintStatus = (
+    complaintId: string,
+    newStatus: ComplaintStatus,
+    note: string,
+    options?: {
+      onHoldReason?: string;
+      inspectionAdditionalHours?: number;
+      resolutionPhotoUrl?: string;
+    }
+  ) => {
+    const actor = getCurrentActor();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    setState((prev) => {
+      const addedEscalations: EscalationRecord[] = [];
+      const addedNotifications: AppNotification[] = [];
+
+      const updatedComplaints = prev.complaints.map((c) => {
+        if (c.complaintId !== complaintId) return c;
+
+        const additionalHrs =
+          options?.inspectionAdditionalHours !== undefined
+            ? (c.inspectionAdditionalHours ?? 0) + options.inspectionAdditionalHours
+            : c.inspectionAdditionalHours;
+
+        const nextResolutionPhotos =
+          newStatus === 'Resolved'
+            ? [
+                ...c.resolutionPhotos,
+                options?.resolutionPhotoUrl || PHOTO_ASSETS.roadRepaired,
+              ].slice(0, 6)
+            : c.resolutionPhotos;
+
+        let next: Complaint = {
+          ...c,
+          status: newStatus,
+          onHoldReason: newStatus === 'On Hold' ? options?.onHoldReason || note : undefined,
+          inspectionAdditionalHours: additionalHrs,
+          resolvedAt: newStatus === 'Resolved' ? nowIso : c.resolvedAt,
+          updatedAt: nowIso,
+          resolutionPhotos: nextResolutionPhotos,
+          latestUpdate: note.trim() || `Status updated to ${newStatus} by ${actor.name}.`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type:
+                newStatus === 'On Hold'
+                  ? 'hold'
+                  : newStatus === 'Resolved'
+                    ? 'resolved'
+                    : options?.inspectionAdditionalHours
+                      ? 'inspection'
+                      : 'status_change',
+              title:
+                options?.inspectionAdditionalHours && options.inspectionAdditionalHours > 0
+                  ? `Field Inspection Logged (+${options.inspectionAdditionalHours}h Scope)`
+                  : `Status Updated to ${newStatus}`,
+              description: note.trim() || `Status transitioned to ${newStatus}.`,
+              actorName: actor.name,
+              actorRole: actor.role,
+            },
+          ],
+        };
+
+        const reasonText =
+          newStatus === 'On Hold'
+            ? `Placed On Hold (+${prev.config.etrRecalculationRules.onHoldAdditionalHours}h): ${
+                options?.onHoldReason || note
+              }`
+            : options?.inspectionAdditionalHours
+              ? `Inspection identified +${options.inspectionAdditionalHours}h additional work.`
+              : `Status transitioned to ${newStatus} by ${actor.name}.`;
+
+        next = recalculateComplaintEtr(
+          next,
+          prev.complaints,
+          prev.config,
+          reasonText,
+          `Status: ${newStatus}`,
+          now
+        );
+
+        // If ETR now exceeds SLA, trigger automatic escalation (deduplicated)
+        const autoEsc = evaluateAutoEscalation(next, prev.escalations, prev.config, now);
+        if (autoEsc) {
+          const escRec = createEscalationRecord({
+            complaint: next,
+            fromLevel: autoEsc.fromLevel,
+            toLevel: autoEsc.toLevel,
+            reason: autoEsc.reason,
+            triggerType: autoEsc.triggerType,
+            initiatedByName: 'CivicPulse Escalation Engine',
+            initiatedByRole: 'System Policy',
+            breachKey: autoEsc.breachKey,
+            officers: prev.officers,
+            config: prev.config,
+            now,
+          });
+          addedEscalations.push(escRec);
+          next = {
+            ...next,
+            isEscalated: true,
+            escalationLevel: autoEsc.toLevel,
+            timeline: [
+              ...next.timeline,
+              {
+                id: `TL-${Date.now()}-autoesc`,
+                timestamp: nowIso,
+                type: 'escalation',
+                title: 'Automatic Escalation Triggered (ETR Exceeds SLA)',
+                description: `${autoEsc.reason} Assigned to ${escRec.receivingOfficerName}.`,
+                actorName: 'CivicPulse Escalation Engine',
+                actorRole: 'System Policy',
+                metadata: {
+                  fromLevel: autoEsc.fromLevel,
+                  toLevel: autoEsc.toLevel,
+                  receivingOfficerName: escRec.receivingOfficerName,
+                  escalationReason: autoEsc.reason,
+                  currentAction: escRec.currentAction,
+                },
+              },
+            ],
+          };
+          addedNotifications.push({
+            notificationId: `NOTIF-${Date.now()}-esc`,
+            recipientRole:
+              autoEsc.toLevel === 'district' ? 'district_officer' : 'municipal_officer',
+            recipientOfficerId: escRec.receivingOfficerId,
+            complaintId,
+            title: `Escalation Triggered: ${complaintId}`,
+            message: autoEsc.reason,
+            severity: 'warning',
+            read: false,
+            createdAt: nowIso,
+          });
+        }
+
+        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        return next;
+      });
+
+      if (prev.config.notifications.notifyCitizenOnStatusChange) {
+        addedNotifications.push({
+          notificationId: `NOTIF-${Date.now()}-cit`,
+          recipientRole: 'citizen',
+          complaintId,
+          title: `Complaint ${complaintId}: ${newStatus}`,
+          message: note.trim() || `Status updated to ${newStatus}.`,
+          severity: newStatus === 'On Hold' ? 'warning' : 'info',
+          read: false,
+          createdAt: nowIso,
+        });
+      }
+
+      return {
+        ...prev,
+        complaints: updatedComplaints,
+        escalations: [...addedEscalations, ...prev.escalations],
+        notifications: [...addedNotifications, ...prev.notifications],
+      };
+    });
+  };
+
+  const manualEscalateComplaint = (
+    complaintId: string,
+    reason: string,
+    targetLevel?: AdminLevel
+  ) => {
+    if (!reason.trim()) return;
+    const actor = getCurrentActor();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    setState((prev) => {
+      const target = prev.complaints.find((c) => c.complaintId === complaintId);
+      if (!target) return prev;
+
+      const fromLevel = target.escalationLevel;
+      const toLevel = targetLevel ?? getNextEscalationLevel(fromLevel);
+      const escRec = createEscalationRecord({
+        complaint: target,
+        fromLevel,
+        toLevel,
+        reason: reason.trim(),
+        triggerType: 'officer_manual',
+        initiatedByName: actor.name,
+        initiatedByRole: actor.role,
+        breachKey: `${complaintId}:officer_manual:${toLevel}:${Date.now()}`,
+        officers: prev.officers,
+        config: prev.config,
+        now,
+      });
+
+      const updatedComplaints = prev.complaints.map((c) => {
+        if (c.complaintId !== complaintId) return c;
+        let next: Complaint = {
+          ...c,
+          escalationLevel: toLevel,
+          isEscalated: true,
+          updatedAt: nowIso,
+          latestUpdate: `Escalated from ${fromLevel} to ${toLevel} by ${actor.name}: ${reason.trim()}`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'escalation',
+              title: `Manual Escalation (${fromLevel} → ${toLevel})`,
+              description: `${reason.trim()} — Receiving officer: ${escRec.receivingOfficerName} (${escRec.receivingOfficerDesignation}).`,
+              actorName: actor.name,
+              actorRole: actor.role,
+              metadata: {
+                fromLevel,
+                toLevel,
+                receivingOfficerName: escRec.receivingOfficerName,
+                escalationReason: reason.trim(),
+                currentAction: escRec.currentAction,
+              },
+            },
+          ],
+        };
+        next = recalculateComplaintEtr(
+          next,
+          prev.complaints,
+          prev.config,
+          `Escalated to ${toLevel} level (${escRec.receivingOfficerName}); priority dispatch applied.`,
+          'Manual Escalation',
+          now
+        );
+        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        return next;
+      });
+
+      if (firebaseUser) persistEscalationToCloud(escRec).catch(() => {});
+
+      const notif: AppNotification = {
+        notificationId: `NOTIF-${Date.now()}`,
+        recipientRole: toLevel === 'district' ? 'district_officer' : 'municipal_officer',
+        recipientOfficerId: escRec.receivingOfficerId,
+        complaintId,
+        title: `Manual Escalation Received: ${complaintId}`,
+        message: `${actor.name} escalated to ${toLevel} level: ${reason.trim()}`,
+        severity: 'warning',
+        read: false,
+        createdAt: nowIso,
+      };
+
+      return {
+        ...prev,
+        complaints: updatedComplaints,
+        escalations: [escRec, ...prev.escalations],
+        notifications: [notif, ...prev.notifications],
+      };
+    });
+  };
+
+  const citizenRequestEscalation = (complaintId: string, reason: string) => {
+    if (!reason.trim()) return;
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    setState((prev) => {
+      const target = prev.complaints.find((c) => c.complaintId === complaintId);
+      if (!target) return prev;
+
+      const fromLevel = target.escalationLevel;
+      const toLevel = getNextEscalationLevel(fromLevel);
+      const escRec = createEscalationRecord({
+        complaint: target,
+        fromLevel,
+        toLevel,
+        reason: `Citizen escalation request: ${reason.trim()}`,
+        triggerType: 'citizen_request',
+        initiatedByName: activeCitizen.fullName,
+        initiatedByRole: 'Citizen',
+        breachKey: `${complaintId}:citizen_request:${toLevel}:${Date.now()}`,
+        officers: prev.officers,
+        config: prev.config,
+        now,
+      });
+
+      const updatedComplaints = prev.complaints.map((c) => {
+        if (c.complaintId !== complaintId) return c;
+        let next: Complaint = {
+          ...c,
+          escalationLevel: toLevel,
+          isEscalated: true,
+          followUpCount: c.followUpCount + 1,
+          updatedAt: nowIso,
+          latestUpdate: `Citizen ${activeCitizen.fullName} requested escalation to ${toLevel} level. Routed to ${escRec.receivingOfficerName}.`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'escalation',
+              title: `Citizen Requested Escalation (${fromLevel} → ${toLevel})`,
+              description: `${reason.trim()} — Routed to ${escRec.receivingOfficerName} (${escRec.receivingOfficerDesignation}).`,
+              actorName: activeCitizen.fullName,
+              actorRole: 'Citizen',
+              metadata: {
+                fromLevel,
+                toLevel,
+                receivingOfficerName: escRec.receivingOfficerName,
+                escalationReason: reason.trim(),
+                currentAction: escRec.currentAction,
+              },
+            },
+          ],
+        };
+        next = recalculateComplaintEtr(
+          next,
+          prev.complaints,
+          prev.config,
+          `Citizen requested escalation to ${toLevel} authority; recalculated with escalated oversight.`,
+          'Citizen Escalation Request',
+          now
+        );
+        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        return next;
+      });
+
+      if (firebaseUser) persistEscalationToCloud(escRec).catch(() => {});
+
+      const notif: AppNotification = {
+        notificationId: `NOTIF-${Date.now()}`,
+        recipientRole: toLevel === 'district' ? 'district_officer' : 'municipal_officer',
+        recipientOfficerId: escRec.receivingOfficerId,
+        complaintId,
+        title: `Citizen Escalation Request: ${complaintId}`,
+        message: `${activeCitizen.fullName} requested intervention: ${reason.trim()}`,
+        severity: 'warning',
+        read: false,
+        createdAt: nowIso,
+      };
+
+      return {
+        ...prev,
+        complaints: updatedComplaints,
+        escalations: [escRec, ...prev.escalations],
+        notifications: [notif, ...prev.notifications],
+      };
+    });
+  };
+
+  const acknowledgeEscalation = (escalationId: string, actionNote: string) => {
+    const actor = getCurrentActor();
+    const nowIso = new Date().toISOString();
+
+    setState((prev) => {
+      const targetEsc = prev.escalations.find((e) => e.escalationId === escalationId);
+      if (!targetEsc) return prev;
+
+      const updatedEscalations = prev.escalations.map((e) =>
+        e.escalationId === escalationId
+          ? {
+              ...e,
+              status: 'Acknowledged' as const,
+              acknowledgedAt: nowIso,
+              receivingOfficerName: actor.name,
+              receivingOfficerDesignation: actor.role,
+              currentAction:
+                actionNote.trim() || `Acknowledged and ownership assumed by ${actor.name}.`,
+            }
+          : e
+      );
+
+      const updatedComplaints = prev.complaints.map((c) => {
+        if (c.complaintId !== targetEsc.complaintId) return c;
+        return {
+          ...c,
+          updatedAt: nowIso,
+          latestUpdate: `Escalation acknowledged by ${actor.name} (${actor.role}): ${
+            actionNote.trim() || 'Senior intervention underway.'
+          }`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'escalation_ack' as const,
+              title: `Escalation Acknowledged by ${actor.role}`,
+              description: `${actor.name} assumed senior oversight: ${
+                actionNote.trim() || 'Directing department resources.'
+              }`,
+              actorName: actor.name,
+              actorRole: actor.role,
+            },
+          ],
+        };
+      });
+
+      const notif: AppNotification = {
+        notificationId: `NOTIF-${Date.now()}`,
+        recipientRole: 'citizen',
+        complaintId: targetEsc.complaintId,
+        title: `Senior Officer Took Ownership: ${targetEsc.complaintId}`,
+        message: `${actor.name} (${actor.role}) acknowledged the escalation.`,
+        severity: 'info',
+        read: false,
+        createdAt: nowIso,
+      };
+
+      return {
+        ...prev,
+        escalations: updatedEscalations,
+        complaints: updatedComplaints,
+        notifications: [notif, ...prev.notifications],
+      };
+    });
+  };
+
+  const submitCitizenFeedback = (
+    complaintId: string,
+    feedback: Omit<CitizenFeedback, 'submittedAt'>
+  ) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      complaints: prev.complaints.map((c) => {
+        if (c.complaintId !== complaintId) return c;
+        const next: Complaint = {
+          ...c,
+          status: feedback.confirmedResolved ? 'Closed' : c.status,
+          updatedAt: nowIso,
+          citizenFeedback: { ...feedback, submittedAt: nowIso },
+          latestUpdate: feedback.confirmedResolved
+            ? `Citizen ${activeCitizen.fullName} confirmed resolution (${feedback.rating}/5 stars).`
+            : `Citizen ${activeCitizen.fullName} submitted feedback (${feedback.rating}/5 stars).`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'feedback',
+              title: feedback.confirmedResolved
+                ? 'Citizen Confirmed Resolution & Closed Case'
+                : 'Citizen Feedback Recorded',
+              description: `Rating: ${feedback.rating}/5 — ${feedback.comment || 'No comment added.'}`,
+              actorName: activeCitizen.fullName,
+              actorRole: 'Citizen',
+            },
+          ],
+        };
+        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        return next;
+      }),
+    }));
+  };
+
+  const reopenComplaint = (complaintId: string, reason: string) => {
+    if (!reason.trim()) return;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    setState((prev) => ({
+      ...prev,
+      complaints: prev.complaints.map((c) => {
+        if (c.complaintId !== complaintId) return c;
+        let next: Complaint = {
+          ...c,
+          status: 'Reopened',
+          resolvedAt: undefined,
+          updatedAt: nowIso,
+          latestUpdate: `Reopened by ${activeCitizen.fullName}: ${reason.trim()}`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}`,
+              timestamp: nowIso,
+              type: 'reopened',
+              title: 'Complaint Reopened by Citizen',
+              description: reason.trim(),
+              actorName: activeCitizen.fullName,
+              actorRole: 'Citizen',
+            },
+          ],
+        };
+        next = recalculateComplaintEtr(
+          next,
+          prev.complaints,
+          prev.config,
+          `Reopened by citizen (${reason.trim()}); re-inspection multiplier applied.`,
+          'Issue Reopened',
+          now
+        );
+        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        return next;
+      }),
+    }));
+  };
+
+  const runAutoEscalationSweep = (): number => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    let triggeredCount = 0;
+
+    setState((prev) => {
+      const nextEscalations = [...prev.escalations];
+      const addedNotifs: AppNotification[] = [];
+
+      const nextComplaints = prev.complaints.map((c) => {
+        const candidate = evaluateAutoEscalation(c, nextEscalations, prev.config, now);
+        if (!candidate) return c;
+        triggeredCount += 1;
+
+        const escRec = createEscalationRecord({
+          complaint: c,
+          fromLevel: candidate.fromLevel,
+          toLevel: candidate.toLevel,
+          reason: candidate.reason,
+          triggerType: candidate.triggerType,
+          initiatedByName: 'CivicPulse Escalation Engine',
+          initiatedByRole: 'System Policy',
+          breachKey: candidate.breachKey,
+          officers: prev.officers,
+          config: prev.config,
+          now,
+        });
+        nextEscalations.unshift(escRec);
+        addedNotifs.push({
+          notificationId: `NOTIF-${Date.now()}-${triggeredCount}`,
+          recipientRole:
+            candidate.toLevel === 'district' ? 'district_officer' : 'municipal_officer',
+          recipientOfficerId: escRec.receivingOfficerId,
+          complaintId: c.complaintId,
+          title: `SLA Breach Auto-Escalation: ${c.complaintId}`,
+          message: candidate.reason,
+          severity: 'warning',
+          read: false,
+          createdAt: nowIso,
+        });
+
+        let updated: Complaint = {
+          ...c,
+          escalationLevel: candidate.toLevel,
+          isEscalated: true,
+          updatedAt: nowIso,
+          latestUpdate: `${candidate.reason} Routed to ${escRec.receivingOfficerName}.`,
+          timeline: [
+            ...c.timeline,
+            {
+              id: `TL-${Date.now()}-${triggeredCount}`,
+              timestamp: nowIso,
+              type: 'escalation',
+              title: `Auto-Escalated (${candidate.fromLevel} → ${candidate.toLevel})`,
+              description: `${candidate.reason} Receiving Officer: ${escRec.receivingOfficerName}.`,
+              actorName: 'CivicPulse Escalation Engine',
+              actorRole: 'System Policy',
+              metadata: {
+                fromLevel: candidate.fromLevel,
+                toLevel: candidate.toLevel,
+                receivingOfficerName: escRec.receivingOfficerName,
+                escalationReason: candidate.reason,
+                currentAction: escRec.currentAction,
+              },
+            },
+          ],
+        };
+        updated = recalculateComplaintEtr(
+          updated,
+          prev.complaints,
+          prev.config,
+          `Auto-escalated due to ${candidate.triggerType}.`,
+          'SLA Auto-Escalation',
+          now
+        );
+        return updated;
+      });
+
+      return {
+        ...prev,
+        complaints: nextComplaints,
+        escalations: nextEscalations,
+        notifications: [...addedNotifs, ...prev.notifications],
+      };
+    });
+
+    return triggeredCount;
+  };
+
+  const updateSystemConfig = (
+    nextConfig: SystemConfig,
+    section: string,
+    summary: string,
+    prevSummary?: string,
+    newSummary?: string
+  ) => {
+    const actor = getCurrentActor();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    const stampedConfig: SystemConfig = {
+      ...nextConfig,
+      updatedAt: nowIso,
+      updatedByName: actor.name,
+    };
+
+    const auditEntry: AuditLogEntry = {
+      logId: `AUD-${Date.now().toString(36).toUpperCase()}`,
+      timestamp: nowIso,
+      actorUid: actor.uid,
+      actorName: actor.name,
+      actorRole: actor.role,
+      section,
+      summary,
+      previousValue: prevSummary,
+      newValue: newSummary,
+    };
+
+    setState((prev) => {
+      // Dynamically recalculate ETR for all open complaints when baselines, workload rules, or resources change
+      const recalculatedComplaints = prev.complaints.map((c) => {
+        if (c.status === 'Resolved' || c.status === 'Closed') return c;
+        const nextSla = computeSlaDeadlines(c.category, c.severity, c.submittedAt, stampedConfig);
+        const withNewSla: Complaint = {
+          ...c,
+          slaResponseDeadline: nextSla.slaResponseDeadline,
+          slaResolutionDeadline: nextSla.slaResolutionDeadline,
+        };
+        return recalculateComplaintEtr(
+          withNewSla,
+          prev.complaints,
+          stampedConfig,
+          `Administrator updated ${section}: ${summary}`,
+          `Admin Config (${section})`,
+          now
+        );
+      });
+
+      return {
+        ...prev,
+        config: stampedConfig,
+        complaints: recalculatedComplaints,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      };
+    });
+
+    if (firebaseUser) {
+      persistConfigAndAuditToCloud(stampedConfig, auditEntry).catch(() => {});
+    }
+  };
+
+  const updateOfficerProfile = (updatedOfficer: OfficerProfile) => {
+    const actor = getCurrentActor();
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const existing = prev.officers.find((o) => o.officerId === updatedOfficer.officerId);
+      const exists = Boolean(existing);
+      const nextOfficers = exists
+        ? prev.officers.map((o) =>
+            o.officerId === updatedOfficer.officerId ? updatedOfficer : o
+          )
+        : [updatedOfficer, ...prev.officers];
+
+      const auditEntry: AuditLogEntry = {
+        logId: `AUD-${Date.now().toString(36).toUpperCase()}`,
+        timestamp: nowIso,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        section: 'Officer Directory',
+        summary: exists
+          ? `Updated officer ${updatedOfficer.fullName} (${updatedOfficer.designation}, ${updatedOfficer.department}, ${updatedOfficer.active ? 'Active' : 'Inactive'}).`
+          : `Added officer ${updatedOfficer.fullName} (${updatedOfficer.employeeId}, ${updatedOfficer.designation}).`,
+        previousValue: existing
+          ? `${existing.fullName} | ${existing.designation} | ${existing.department} | ${existing.active ? 'Active' : 'Inactive'}`
+          : 'New Officer',
+        newValue: `${updatedOfficer.fullName} | ${updatedOfficer.designation} | ${updatedOfficer.department} | ${updatedOfficer.active ? 'Active' : 'Inactive'}`,
+      };
+
+      // Sync officer name/designation on active complaints assigned to this officer
+      const syncedComplaints = prev.complaints.map((c) =>
+        c.assignedOfficerId === updatedOfficer.officerId
+          ? {
+              ...c,
+              assignedOfficerName: updatedOfficer.fullName,
+              assignedOfficerDesignation: updatedOfficer.designation,
+            }
+          : c
+      );
+
+      return {
+        ...prev,
+        officers: nextOfficers,
+        complaints: syncedComplaints,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      };
+    });
+  };
+
+  const markNotificationRead = (notificationId: string) => {
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.notificationId === notificationId ? { ...n, read: true } : n
+      ),
+    }));
+  };
+
+  const resetDemoData = () => {
+    const seed = buildInitialDemoState();
+    const fresh: PersistedState = {
+      citizens: DEMO_CITIZENS,
+      officers: DEMO_OFFICERS,
+      complaints: seed.complaints,
+      escalations: seed.escalations,
+      config: INITIAL_SYSTEM_CONFIG,
+      auditLogs: seed.auditLogs,
+      notifications: seed.notifications,
+    };
+    setState(fresh);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setCloudError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Google Sign-In cancelled or failed.');
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    setCloudError(null);
+    await signOutUser();
+  };
+
+  return (
+    <CivicContext.Provider
+      value={{
+        language,
+        setLanguage,
+        viewerRole,
+        setViewerRole,
+        activeCitizen,
+        activeOfficer,
+        setActiveCitizenId,
+        setActiveOfficerId,
+        citizens: state.citizens,
+        officers: state.officers,
+        complaints: state.complaints,
+        escalations: state.escalations,
+        config: state.config,
+        auditLogs: state.auditLogs,
+        notifications: state.notifications,
+        firebaseUser,
+        authReady,
+        cloudError,
+        handleGoogleSignIn,
+        handleGoogleSignOut,
+        submitComplaint,
+        acceptComplaint,
+        assignOfficerAndStaff,
+        updateComplaintStatus,
+        manualEscalateComplaint,
+        citizenRequestEscalation,
+        acknowledgeEscalation,
+        submitCitizenFeedback,
+        reopenComplaint,
+        runAutoEscalationSweep,
+        updateSystemConfig,
+        updateOfficerProfile,
+        markNotificationRead,
+        resetDemoData,
+      }}
+    >
+      {children}
+    </CivicContext.Provider>
+  );
+};
+
+export function useCivicStore(): CivicContextValue {
+  const ctx = useContext(CivicContext);
+  if (!ctx) throw new Error('useCivicStore must be used inside CivicProvider');
+  return ctx;
+}

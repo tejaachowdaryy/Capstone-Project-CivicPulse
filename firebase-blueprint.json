@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "CitizenProfile": {
+      "title": "CitizenProfile",
+      "description": "Public operational citizen profile excluding private contact PII.",
+      "type": "object",
+      "properties": {
+        "citizenId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "te"] },
+        "district": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "municipality": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ward": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "registrationDate": { "type": "string", "maxLength": 40 },
+        "isDemoData": { "type": "boolean" }
+      },
+      "required": ["citizenId", "uid", "fullName", "preferredLanguage", "district", "municipality", "ward", "registrationDate"]
+    },
+    "CitizenPrivateContact": {
+      "title": "CitizenPrivateContact",
+      "description": "Strictly isolated citizen PII (email and optional mobile number).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "mobile": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["ownerUid", "email"]
+    },
+    "OfficerProfile": {
+      "title": "OfficerProfile",
+      "description": "Operational government officer profile excluding private contact details.",
+      "type": "object",
+      "properties": {
+        "officerId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "designation": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "department": { "type": "string", "enum": ["Roads & Buildings", "Water Supply", "Sanitation", "Solid Waste Management", "General Administration"] },
+        "adminLevel": { "type": "string", "enum": ["ward", "municipal", "district", "state"] },
+        "district": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "municipality": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ward": { "type": "string", "maxLength": 60 },
+        "active": { "type": "boolean" },
+        "isDemoData": { "type": "boolean" }
+      },
+      "required": ["officerId", "employeeId", "uid", "fullName", "designation", "department", "adminLevel", "district", "municipality", "active"]
+    },
+    "OfficerPrivateContact": {
+      "title": "OfficerPrivateContact",
+      "description": "Private officer contact information restricted to authorized officials and admins.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "mobile": { "type": "string", "maxLength": 32 },
+        "officePhone": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["ownerUid", "email"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Civic grievance record with AI triage, priority, escalation level, SLA deadline, and dynamic ETR.",
+      "type": "object",
+      "properties": {
+        "complaintId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "citizenId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "citizenName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 3000 },
+        "language": { "type": "string", "enum": ["en", "te"] },
+        "category": { "type": "string", "enum": ["Road", "Water", "Sanitation", "Waste"] },
+        "severity": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
+        "priorityScore": { "type": "number" },
+        "priorityExplanation": { "type": "string", "maxLength": 600 },
+        "department": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "municipality": { "type": "string", "maxLength": 80 },
+        "ward": { "type": "string", "maxLength": 60 },
+        "locality": { "type": "string", "maxLength": 160 },
+        "assignedOfficerId": { "type": "string", "maxLength": 64 },
+        "assignedOfficerName": { "type": "string", "maxLength": 120 },
+        "assignedOfficerDesignation": { "type": "string", "maxLength": 80 },
+        "fieldStaffName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Submitted", "Accepted", "Assigned", "In Progress", "On Hold", "Resolved", "Closed", "Reopened"] },
+        "escalationLevel": { "type": "string", "enum": ["ward", "municipal", "district", "state"] },
+        "isEscalated": { "type": "boolean" },
+        "delayStatus": { "type": "string", "enum": ["On track", "At risk of delay", "Overdue"] },
+        "etrDate": { "type": "string", "maxLength": 40 },
+        "etrHoursRemaining": { "type": "number" },
+        "etrQuality": { "type": "string", "enum": ["Preliminary", "Moderate", "Data-supported"] },
+        "slaResponseDeadline": { "type": "string", "maxLength": 40 },
+        "slaResolutionDeadline": { "type": "string", "maxLength": 40 },
+        "latestUpdate": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["complaintId", "ownerUid", "citizenId", "citizenName", "title", "description", "category", "severity", "department", "status", "escalationLevel", "createdAt", "updatedAt"]
+    },
+    "Escalation": {
+      "title": "Escalation",
+      "description": "Multi-level escalation record tracking hierarchy movement and officer acknowledgement.",
+      "type": "object",
+      "properties": {
+        "escalationId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "complaintId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromLevel": { "type": "string", "enum": ["ward", "municipal", "district", "state"] },
+        "toLevel": { "type": "string", "enum": ["ward", "municipal", "district", "state"] },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 600 },
+        "triggerType": { "type": "string", "enum": ["critical_auto", "sla_response_breach", "sla_resolution_breach", "etr_exceeds_sla", "officer_manual", "citizen_request"] },
+        "status": { "type": "string", "enum": ["Pending", "Acknowledged", "Resolved"] },
+        "receivingOfficerId": { "type": "string", "maxLength": 64 },
+        "receivingOfficerName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["escalationId", "complaintId", "ownerUid", "fromLevel", "toLevel", "reason", "triggerType", "status", "createdAt", "updatedAt"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Admin-managed SLA targets, ETR baselines, department capacities, and escalation rules.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "updatedByUid", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only audit record for every administrator configuration or governance change.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "section": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "summary": { "type": "string", "minLength": 3, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "actorName", "section", "summary", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification for citizens and receiving escalation officers.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "complaintId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "recipientUid", "title", "message", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/citizens/{citizenId}": {
+      "schema": { "$ref": "#/entities/CitizenProfile" },
+      "description": "Operational citizen directory excluding PII."
+    },
+    "/citizens/{citizenId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/CitizenPrivateContact" },
+      "description": "Strictly isolated citizen PII readable only by the citizen owner or admin."
+    },
+    "/officers/{officerId}": {
+      "schema": { "$ref": "#/entities/OfficerProfile" },
+      "description": "Government officer operational profile excluding private contact details."
+    },
+    "/officers/{officerId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/OfficerPrivateContact" },
+      "description": "Private officer contact details restricted to authorized officials and admins."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Civic grievance records with dynamic ETR, SLA deadlines, and timeline."
+    },
+    "/escalations/{escalationId}": {
+      "schema": { "$ref": "#/entities/Escalation" },
+      "description": "Multi-level escalation records for dashboard and timeline tracking."
+    },
+    "/systemConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SystemConfig" },
+      "description": "Administrator-configured SLA, ETR baseline, workload, and escalation settings."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrator configuration audit trail."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Targeted in-app notifications scoped to recipientUid."
+    }
+  }
+}
