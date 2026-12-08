@@ -641,3 +641,125 @@ test('PIN code directory, India Post parser, cascading dropdowns, and official a
   });
   assert.equal(routeGuntur.officer?.fullName, 'S. Ravi Kiran');
 });
+
+test('Zero-billing mobile number login helpers normalize Indian numbers, map auth email, and mask display', async () => {
+  const {
+    normalizeIndianMobile,
+    formatIndianMobileDisplay,
+    mobileToSyntheticAuthEmail,
+    isSyntheticPhoneAuthEmail,
+    extractMobileFromSyntheticEmail,
+    formatAccountIdentifierForDisplay,
+    resolveCredentialIdentifier,
+  } = await import('../utils/phoneAuth');
+
+  assert.equal(normalizeIndianMobile('9848012345'), '9848012345');
+  assert.equal(normalizeIndianMobile('+91 98480-12345'), '9848012345');
+  assert.equal(normalizeIndianMobile('09848012345'), '9848012345');
+  assert.equal(normalizeIndianMobile('919848012345'), '9848012345');
+  assert.equal(normalizeIndianMobile('1234567890'), null);
+  assert.equal(normalizeIndianMobile('98480'), null);
+
+  assert.equal(formatIndianMobileDisplay('9848012345'), '+91 98480 12345');
+
+  const synthetic = mobileToSyntheticAuthEmail('+91-98480-12345');
+  assert.equal(synthetic, '9848012345@phone.civicpulse.in');
+  assert.equal(isSyntheticPhoneAuthEmail(synthetic), true);
+  assert.equal(isSyntheticPhoneAuthEmail('citizen@example.com'), false);
+  assert.equal(extractMobileFromSyntheticEmail(synthetic), '9848012345');
+
+  assert.equal(
+    formatAccountIdentifierForDisplay(synthetic),
+    '+91 98480 12345 (Mobile Login)'
+  );
+  assert.equal(formatAccountIdentifierForDisplay('citizen@example.com'), 'citizen@example.com');
+
+  const resolvedPhone = resolveCredentialIdentifier('+91 98480 12345');
+  assert.equal(resolvedPhone.type, 'phone');
+  if (resolvedPhone.type === 'phone') {
+    assert.equal(resolvedPhone.authEmail, '9848012345@phone.civicpulse.in');
+    assert.equal(resolvedPhone.mobile10, '9848012345');
+  }
+
+  const resolvedEmail = resolveCredentialIdentifier('Citizen@Example.com');
+  assert.equal(resolvedEmail.type, 'email');
+  if (resolvedEmail.type === 'email') {
+    assert.equal(resolvedEmail.authEmail, 'citizen@example.com');
+  }
+
+  const resolvedBad = resolveCredentialIdentifier('555-123');
+  assert.equal(resolvedBad.type, 'invalid');
+});
+
+test('Officer Desk jurisdiction scoping isolates ward, municipal, and district queues accurately', async () => {
+  const {
+    describeOfficerJurisdiction,
+    filterComplaintsByOfficerScope,
+    isComplaintInOfficerJurisdiction,
+  } = await import('./priorityAndSurgeEngine');
+
+  const vijayawadaWardOfficer = DEMO_OFFICERS.find((o) => o.pincode === '520010' && o.adminLevel === 'ward')!;
+  const ibrahimpatnamMuniOfficer = DEMO_OFFICERS.find(
+    (o) => o.adminLevel === 'municipal' && o.municipality === 'Ibrahimpatnam Mandal'
+  )!;
+  const ntrDistrictOfficer = DEMO_OFFICERS.find((o) => o.adminLevel === 'district' && o.district === 'NTR District')!;
+  const gunturOfficer = DEMO_OFFICERS.find((o) => o.district === 'Guntur District')!;
+
+  const cWard14 = makeComplaint({
+    complaintId: 'CMP-W14',
+    pincode: '520010',
+    district: 'NTR District',
+    municipality: 'Vijayawada Central',
+    ward: 'Ward 14',
+    assignedOfficerId: vijayawadaWardOfficer.officerId,
+  });
+  const cIbrahimpatnam = makeComplaint({
+    complaintId: 'CMP-IBP',
+    pincode: '521456',
+    district: 'NTR District',
+    municipality: 'Ibrahimpatnam Mandal',
+    ward: 'Ibrahimpatnam Village',
+    assignedOfficerId: 'OFF-OTHER',
+  });
+  const cGuntur = makeComplaint({
+    complaintId: 'CMP-GNT',
+    pincode: '522002',
+    district: 'Guntur District',
+    municipality: 'Guntur Municipal Corporation',
+    ward: 'Ward 12 (Brodipet)',
+    assignedOfficerId: gunturOfficer.officerId,
+  });
+
+  const all = [cWard14, cIbrahimpatnam, cGuntur];
+
+  // Ward officer in Vijayawada Ward 14 sees only Ward 14 (not Ibrahimpatnam or Guntur)
+  assert.equal(isComplaintInOfficerJurisdiction(cWard14, vijayawadaWardOfficer), true);
+  assert.equal(isComplaintInOfficerJurisdiction(cIbrahimpatnam, vijayawadaWardOfficer), false);
+  assert.equal(isComplaintInOfficerJurisdiction(cGuntur, vijayawadaWardOfficer), false);
+
+  // District officer in NTR sees both Vijayawada & Ibrahimpatnam, NOT Guntur
+  const ntrScoped = filterComplaintsByOfficerScope(all, ntrDistrictOfficer, 'MY_JURISDICTION');
+  assert.deepEqual(
+    ntrScoped.map((c) => c.complaintId),
+    ['CMP-W14', 'CMP-IBP']
+  );
+
+  // Guntur officer sees only Guntur
+  const gunturScoped = filterComplaintsByOfficerScope(all, gunturOfficer, 'MY_JURISDICTION');
+  assert.deepEqual(
+    gunturScoped.map((c) => c.complaintId),
+    ['CMP-GNT']
+  );
+
+  // Municipal/Mandal officer in Ibrahimpatnam sees Ibrahimpatnam, NOT Vijayawada Central or Guntur
+  assert.equal(isComplaintInOfficerJurisdiction(cIbrahimpatnam, ibrahimpatnamMuniOfficer), true);
+  assert.equal(isComplaintInOfficerJurisdiction(cWard14, ibrahimpatnamMuniOfficer), false);
+  assert.equal(isComplaintInOfficerJurisdiction(cGuntur, ibrahimpatnamMuniOfficer), false);
+
+  // Assigned-to-me vs All Districts
+  assert.equal(filterComplaintsByOfficerScope(all, vijayawadaWardOfficer, 'ASSIGNED_TO_ME').length, 1);
+  assert.equal(filterComplaintsByOfficerScope(all, vijayawadaWardOfficer, 'ALL_DISTRICTS').length, 3);
+  assert.ok(describeOfficerJurisdiction(vijayawadaWardOfficer).includes('520010'));
+});
+
+

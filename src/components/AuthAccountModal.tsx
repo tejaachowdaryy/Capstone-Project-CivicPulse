@@ -6,6 +6,8 @@ import {
   Database,
   LogIn,
   LogOut,
+  Mail,
+  Phone,
   RotateCcw,
   ShieldCheck,
   UserCheck,
@@ -20,6 +22,11 @@ import type {
 } from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
 import { FIREBASE_PROJECT_META } from '../lib/firebase';
+import {
+  extractMobileFromSyntheticEmail,
+  formatAccountIdentifierForDisplay,
+  isSyntheticPhoneAuthEmail,
+} from '../utils/phoneAuth';
 import { LocationJurisdictionPicker } from './LocationJurisdictionPicker';
 
 interface Props {
@@ -76,11 +83,12 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
 
-  // Sign-In state
-  const [loginEmail, setLoginEmail] = useState('');
+  // Sign-In state (accepts 10-digit mobile number or email)
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
   // Citizen Registration state
+  const [citLoginMethod, setCitLoginMethod] = useState<'phone' | 'email'>('phone');
   const [citName, setCitName] = useState('');
   const [citEmail, setCitEmail] = useState('');
   const [citPassword, setCitPassword] = useState('');
@@ -92,6 +100,7 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
   const [citWard, setCitWard] = useState('Ward 14');
 
   // Officer Registration state
+  const [offLoginMethod, setOffLoginMethod] = useState<'email' | 'phone'>('email');
   const [offName, setOffName] = useState('');
   const [offEmpId, setOffEmpId] = useState('');
   const [offDesignation, setOffDesignation] = useState<string>('Ward Officer');
@@ -113,11 +122,17 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
     setFeedbackSuccess(null);
   };
 
+  const signedInMobile = extractMobileFromSyntheticEmail(firebaseUser?.email);
+  const signedInRealEmail =
+    firebaseUser?.email && !isSyntheticPhoneAuthEmail(firebaseUser.email)
+      ? firebaseUser.email
+      : '';
+
   const handleEmailSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearFeedback();
     setSubmitting(true);
-    const res = await signInWithEmailAccount(loginEmail, loginPassword);
+    const res = await signInWithEmailAccount(loginIdentifier, loginPassword);
     setSubmitting(false);
     if (!res.ok) {
       setFeedbackError(res.error || 'Sign-in failed.');
@@ -133,9 +148,10 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
     setSubmitting(true);
     const res = await registerCitizenAccount({
       fullName: citName || firebaseUser?.displayName || '',
-      email: citEmail || firebaseUser?.email || '',
+      loginMethod: firebaseUser ? undefined : citLoginMethod,
+      email: citEmail || signedInRealEmail,
       password: firebaseUser ? undefined : citPassword,
-      mobile: citMobile,
+      mobile: citMobile || signedInMobile || '',
       preferredLanguage: citLang,
       pincode: citPin,
       district: citDistrict,
@@ -159,6 +175,7 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
     setSubmitting(true);
     const res = await registerOfficerAccount({
       fullName: offName || firebaseUser?.displayName || '',
+      loginMethod: firebaseUser ? undefined : offLoginMethod,
       employeeId: offEmpId,
       designation: offDesignation,
       department: offDepartment,
@@ -167,9 +184,9 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
       district: offDistrict,
       municipality: offMandal,
       ward: offWard,
-      email: offEmail || firebaseUser?.email || '',
+      email: offEmail || signedInRealEmail,
       password: firebaseUser ? undefined : offPassword,
-      mobile: offMobile,
+      mobile: offMobile || signedInMobile || '',
       officePhone: offPhone,
     });
     setSubmitting(false);
@@ -278,7 +295,7 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                         {firebaseUser.displayName || 'Authenticated Account'}
                       </p>
                       <p className="text-xs font-mono text-slate-600 truncate">
-                        {firebaseUser.email}
+                        {formatAccountIdentifierForDisplay(firebaseUser.email)}
                       </p>
                     </div>
                     <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 shrink-0">
@@ -317,20 +334,26 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                     onSubmit={handleEmailSignInSubmit}
                     className="border border-slate-200 rounded-md p-4 space-y-3"
                   >
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Credential Sign-In (Email & Password)
-                    </h3>
                     <div>
-                      <label htmlFor="signin-email" className="block text-xs font-medium text-slate-700 mb-1">
-                        Registered Email
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Credential Sign-In (Mobile or Email)
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Sign in with your 10-digit mobile number or email + password (free, no SMS OTP needed).
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="signin-identifier" className="block text-xs font-medium text-slate-700 mb-1">
+                        10-Digit Mobile Number or Email
                       </label>
                       <input
-                        id="signin-email"
-                        type="email"
+                        id="signin-identifier"
+                        type="text"
+                        autoComplete="username"
                         required
-                        value={loginEmail}
-                        onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="citizen@example.com"
+                        value={loginIdentifier}
+                        onChange={(e) => setLoginIdentifier(e.target.value)}
+                        placeholder="9848012345 or citizen@example.com"
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                       />
                     </div>
@@ -341,6 +364,7 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                       <input
                         id="signin-pass"
                         type="password"
+                        autoComplete="current-password"
                         required
                         value={loginPassword}
                         onChange={(e) => setLoginPassword(e.target.value)}
@@ -471,6 +495,46 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                 </p>
               </div>
 
+              {!firebaseUser && (
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-slate-700">
+                    Choose Login Method (Zero Billing)
+                  </span>
+                  <div className="grid grid-cols-2 gap-2" role="group" aria-label="Citizen login credential method">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCitLoginMethod('phone');
+                        clearFeedback();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border min-h-[40px] transition-colors ${
+                        citLoginMethod === 'phone'
+                          ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Phone className="w-3.5 h-3.5" aria-hidden="true" />
+                      Mobile Number + Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCitLoginMethod('email');
+                        clearFeedback();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border min-h-[40px] transition-colors ${
+                        citLoginMethod === 'email'
+                          ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                      Email + Password
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="reg-cit-name" className="block text-xs font-medium text-slate-700 mb-1">
@@ -488,28 +552,38 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                 </div>
                 <div>
                   <label htmlFor="reg-cit-mobile" className="block text-xs font-medium text-slate-700 mb-1">
-                    Mobile Number (Protected PII)
+                    {!firebaseUser && citLoginMethod === 'phone'
+                      ? '10-Digit Mobile Number (Login ID) *'
+                      : 'Mobile Number (Optional · Protected PII)'}
                   </label>
                   <input
                     id="reg-cit-mobile"
                     type="tel"
-                    value={citMobile}
+                    inputMode="numeric"
+                    required={!firebaseUser && citLoginMethod === 'phone'}
+                    value={citMobile || signedInMobile || ''}
                     onChange={(e) => setCitMobile(e.target.value)}
-                    placeholder="+91-98480-00000"
+                    placeholder="9848012345"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
                 <div>
                   <label htmlFor="reg-cit-email" className="block text-xs font-medium text-slate-700 mb-1">
-                    Email Address *
+                    {(!firebaseUser && citLoginMethod === 'phone') || Boolean(signedInMobile)
+                      ? 'Email Address (Optional)'
+                      : 'Email Address *'}
                   </label>
                   <input
                     id="reg-cit-email"
                     type="email"
-                    required={!firebaseUser}
-                    value={citEmail || firebaseUser?.email || ''}
+                    required={!firebaseUser && citLoginMethod === 'email'}
+                    value={citEmail || signedInRealEmail}
                     onChange={(e) => setCitEmail(e.target.value)}
-                    placeholder="citizen@example.com"
+                    placeholder={
+                      (!firebaseUser && citLoginMethod === 'phone') || Boolean(signedInMobile)
+                        ? 'Optional — not required for mobile login'
+                        : 'citizen@example.com'
+                    }
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
@@ -521,6 +595,7 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                     <input
                       id="reg-cit-pass"
                       type="password"
+                      autoComplete="new-password"
                       required
                       minLength={8}
                       value={citPassword}
@@ -581,6 +656,46 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                 Administrator must verify your Employee ID and jurisdiction in the Identity Directory
                 before officer privileges are activated.
               </div>
+
+              {!firebaseUser && (
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-slate-700">
+                    Officer Login Credential Method (Zero Billing)
+                  </span>
+                  <div className="grid grid-cols-2 gap-2" role="group" aria-label="Officer login credential method">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOffLoginMethod('email');
+                        clearFeedback();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border min-h-[40px] transition-colors ${
+                        offLoginMethod === 'email'
+                          ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                      Official Email + Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOffLoginMethod('phone');
+                        clearFeedback();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border min-h-[40px] transition-colors ${
+                        offLoginMethod === 'phone'
+                          ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Phone className="w-3.5 h-3.5" aria-hidden="true" />
+                      Mobile Number + Password
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -661,16 +776,39 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                   </select>
                 </div>
                 <div>
+                  <label htmlFor="reg-off-mobile" className="block text-xs font-medium text-slate-700 mb-1">
+                    {!firebaseUser && offLoginMethod === 'phone'
+                      ? '10-Digit Official Mobile (Login ID) *'
+                      : 'Official Mobile (Private)'}
+                  </label>
+                  <input
+                    id="reg-off-mobile"
+                    type="tel"
+                    inputMode="numeric"
+                    required={!firebaseUser && offLoginMethod === 'phone'}
+                    value={offMobile || signedInMobile || ''}
+                    onChange={(e) => setOffMobile(e.target.value)}
+                    placeholder="9848011223"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
                   <label htmlFor="reg-off-email" className="block text-xs font-medium text-slate-700 mb-1">
-                    Official Government Email *
+                    {(!firebaseUser && offLoginMethod === 'phone') || Boolean(signedInMobile)
+                      ? 'Official Email (Optional)'
+                      : 'Official Government Email *'}
                   </label>
                   <input
                     id="reg-off-email"
                     type="email"
-                    required={!firebaseUser}
-                    value={offEmail || firebaseUser?.email || ''}
+                    required={!firebaseUser && offLoginMethod === 'email'}
+                    value={offEmail || signedInRealEmail}
                     onChange={(e) => setOffEmail(e.target.value)}
-                    placeholder="officer.name@municipality.gov.in"
+                    placeholder={
+                      (!firebaseUser && offLoginMethod === 'phone') || Boolean(signedInMobile)
+                        ? 'Optional — not required for mobile login'
+                        : 'officer.name@municipality.gov.in'
+                    }
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
@@ -682,6 +820,7 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                     <input
                       id="reg-off-pass"
                       type="password"
+                      autoComplete="new-password"
                       required
                       minLength={8}
                       value={offPassword}
@@ -691,19 +830,6 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onRoleChange 
                     />
                   </div>
                 )}
-                <div>
-                  <label htmlFor="reg-off-mobile" className="block text-xs font-medium text-slate-700 mb-1">
-                    Official Mobile (Private)
-                  </label>
-                  <input
-                    id="reg-off-mobile"
-                    type="tel"
-                    value={offMobile}
-                    onChange={(e) => setOffMobile(e.target.value)}
-                    placeholder="+91-98480-11223"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                </div>
                 <div>
                   <label htmlFor="reg-off-phone" className="block text-xs font-medium text-slate-700 mb-1">
                     Office Desk Telephone (Private)

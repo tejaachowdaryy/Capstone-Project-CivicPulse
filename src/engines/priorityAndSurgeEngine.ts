@@ -201,6 +201,81 @@ export function autoAssignInitialOfficer(
   }).officer;
 }
 
+export type OfficerQueueScope = 'MY_JURISDICTION' | 'ASSIGNED_TO_ME' | 'ALL_DISTRICTS';
+
+/**
+ * Determines whether a complaint belongs to an officer's assigned administrative area
+ * (exact assignment, PIN code, Ward/Village, Mandal/Municipality, or District).
+ */
+export function isComplaintInOfficerJurisdiction(
+  complaint: Complaint,
+  officer: OfficerProfile
+): boolean {
+  if (complaint.assignedOfficerId && complaint.assignedOfficerId === officer.officerId) {
+    return true;
+  }
+
+  if (officer.adminLevel === 'state') {
+    return true;
+  }
+
+  const cDist = norm(complaint.district);
+  const oDist = norm(officer.district);
+  const cMuni = norm(complaint.municipality);
+  const oMuni = norm(officer.municipality);
+  const cWard = norm(complaint.ward);
+  const oWard = norm(officer.ward);
+  const cPin = norm(complaint.pincode);
+  const oPin = norm(officer.pincode);
+
+  if (officer.adminLevel === 'district') {
+    return Boolean(oDist) && cDist === oDist;
+  }
+
+  if (officer.adminLevel === 'municipal') {
+    if (oPin && cPin && cPin === oPin) return true;
+    return Boolean(oMuni) && cMuni === oMuni;
+  }
+
+  // Ward / Village level officer
+  if (oPin && cPin && cPin === oPin) {
+    if (!oWard || cWard === oWard) return true;
+  }
+  if (oMuni && cMuni === oMuni) {
+    if (!oWard || cWard === oWard) return true;
+  }
+
+  return false;
+}
+
+export function filterComplaintsByOfficerScope(
+  complaints: Complaint[],
+  officer: OfficerProfile,
+  scope: OfficerQueueScope
+): Complaint[] {
+  if (scope === 'ALL_DISTRICTS') {
+    return complaints;
+  }
+  if (scope === 'ASSIGNED_TO_ME') {
+    return complaints.filter((c) => c.assignedOfficerId === officer.officerId);
+  }
+  return complaints.filter((c) => isComplaintInOfficerJurisdiction(c, officer));
+}
+
+export function describeOfficerJurisdiction(officer: OfficerProfile): string {
+  const pinTag = officer.pincode ? `PIN ${officer.pincode} · ` : '';
+  if (officer.adminLevel === 'state') {
+    return 'Statewide Oversight (All Districts)';
+  }
+  if (officer.adminLevel === 'district') {
+    return `${pinTag}${officer.district} (All Mandals & Wards)`;
+  }
+  if (officer.adminLevel === 'municipal') {
+    return `${pinTag}${officer.municipality}, ${officer.district}`;
+  }
+  return `${pinTag}${officer.ward ? `${officer.ward}, ` : ''}${officer.municipality}, ${officer.district}`;
+}
+
 export function computePriorityScore(params: {
   severity: Severity;
   publicHealthSafetyRisk: boolean;

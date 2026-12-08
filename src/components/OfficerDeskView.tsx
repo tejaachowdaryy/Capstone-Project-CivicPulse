@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   Download,
   Eye,
+  MapPin,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -14,7 +15,12 @@ import type { AdminLevel, Complaint, Department } from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
 import { formatCivicDate, formatRemainingTime } from '../engines/etrEngine';
 import { getAdminLevelLabel } from '../engines/escalationEngine';
-import { detectEarlyWarningSurges } from '../engines/priorityAndSurgeEngine';
+import {
+  describeOfficerJurisdiction,
+  detectEarlyWarningSurges,
+  filterComplaintsByOfficerScope,
+  type OfficerQueueScope,
+} from '../engines/priorityAndSurgeEngine';
 import { buildComplaintsCsv, downloadTextFile } from '../utils/exportAndSecurity';
 
 interface Props {
@@ -24,6 +30,8 @@ interface Props {
 export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
   const {
     viewerRole,
+    verifiedRole,
+    firebaseUser,
     activeOfficer,
     officers,
     setActiveOfficerId,
@@ -35,10 +43,25 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
     runAutoEscalationSweep,
   } = useCivicStore();
 
+  // Verified non-admin live officers are restricted strictly to their own jurisdiction/assigned queue.
+  const canViewAllDistricts =
+    viewerRole === 'admin' || verifiedRole === 'admin' || !firebaseUser || verifiedRole !== 'officer';
+
+  const [queueScope, setQueueScope] = useState<OfficerQueueScope>(() =>
+    viewerRole === 'admin' ? 'ALL_DISTRICTS' : 'MY_JURISDICTION'
+  );
   const [deptFilter, setDeptFilter] = useState<'ALL' | Department>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ACTIVE' | 'ALL' | 'CRITICAL'>('ACTIVE');
   const [selectedId, setSelectedId] = useState<string>(complaints[0]?.complaintId ?? '');
   const [sweepFeedback, setSweepFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (viewerRole === 'admin') {
+      setQueueScope('ALL_DISTRICTS');
+    } else {
+      setQueueScope('MY_JURISDICTION');
+    }
+  }, [viewerRole, activeOfficer.officerId, canViewAllDistricts]);
 
   // Action form states for selected complaint
   const [assignOfficerId, setAssignOfficerId] = useState<string>(officers[0]?.officerId ?? '');
@@ -50,10 +73,29 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
   const [manualEscLevel, setManualEscLevel] = useState<AdminLevel>('municipal');
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const surges = useMemo(() => detectEarlyWarningSurges(complaints), [complaints]);
+  const jurisdictionComplaints = useMemo(
+    () => filterComplaintsByOfficerScope(complaints, activeOfficer, 'MY_JURISDICTION'),
+    [complaints, activeOfficer]
+  );
+
+  const assignedToMeComplaints = useMemo(
+    () => filterComplaintsByOfficerScope(complaints, activeOfficer, 'ASSIGNED_TO_ME'),
+    [complaints, activeOfficer]
+  );
+
+  const scopedComplaints = useMemo(() => {
+    const effectiveScope: OfficerQueueScope =
+      !canViewAllDistricts && queueScope === 'ALL_DISTRICTS' ? 'MY_JURISDICTION' : queueScope;
+    return filterComplaintsByOfficerScope(complaints, activeOfficer, effectiveScope);
+  }, [complaints, activeOfficer, queueScope, canViewAllDistricts]);
+
+  const surges = useMemo(
+    () => detectEarlyWarningSurges(scopedComplaints),
+    [scopedComplaints]
+  );
 
   const rankedComplaints = useMemo(() => {
-    return complaints
+    return scopedComplaints
       .filter((c) => {
         if (deptFilter !== 'ALL' && c.department !== deptFilter) return false;
         if (statusFilter === 'ACTIVE' && (c.status === 'Resolved' || c.status === 'Closed')) {
@@ -65,10 +107,10 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
         return true;
       })
       .sort((a, b) => b.priorityScore - a.priorityScore);
-  }, [complaints, deptFilter, statusFilter]);
+  }, [scopedComplaints, deptFilter, statusFilter]);
 
   const selectedComplaint: Complaint | undefined =
-    complaints.find((c) => c.complaintId === selectedId) ?? rankedComplaints[0];
+    rankedComplaints.find((c) => c.complaintId === selectedId) ?? rankedComplaints[0];
 
   const isAuthorizedOfficer = viewerRole !== 'citizen';
 
@@ -148,9 +190,11 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
             <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
               {activeOfficer.fullName} — {activeOfficer.designation}
             </h1>
-            <p className="text-sm text-slate-600">
-              {activeOfficer.department} · {activeOfficer.municipality}, {activeOfficer.district}
-              {activeOfficer.ward ? ` (${activeOfficer.ward})` : ''}
+            <p className="text-sm text-slate-600 flex flex-wrap items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-[#0B2A4A] shrink-0" aria-hidden="true" />
+              <span className="font-medium text-slate-800">{activeOfficer.department}</span>
+              <span aria-hidden="true">·</span>
+              <span>{describeOfficerJurisdiction(activeOfficer)}</span>
             </p>
           </div>
 
@@ -167,7 +211,8 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
               >
                 {officers.map((o) => (
                   <option key={o.officerId} value={o.officerId}>
-                    {o.fullName} — {o.designation} ({o.adminLevel})
+                    {o.fullName} — {o.designation} ({o.district}
+                    {o.pincode ? ` · ${o.pincode}` : ''})
                   </option>
                 ))}
               </select>
@@ -245,7 +290,55 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Priority-Ranked Queue */}
         <section className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          {/* Jurisdiction Scope Switcher */}
+          <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Jurisdiction queue scope">
+              <button
+                type="button"
+                onClick={() => setQueueScope('MY_JURISDICTION')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                  queueScope === 'MY_JURISDICTION'
+                    ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                My Area / Jurisdiction ({jurisdictionComplaints.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setQueueScope('ASSIGNED_TO_ME')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                  queueScope === 'ASSIGNED_TO_ME'
+                    ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Assigned to Me ({assignedToMeComplaints.length})
+              </button>
+              {canViewAllDistricts && (
+                <button
+                  type="button"
+                  onClick={() => setQueueScope('ALL_DISTRICTS')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                    queueScope === 'ALL_DISTRICTS'
+                      ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  All Districts ({complaints.length})
+                </button>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-500">
+              {queueScope === 'MY_JURISDICTION'
+                ? `Scoped to ${describeOfficerJurisdiction(activeOfficer)}`
+                : queueScope === 'ASSIGNED_TO_ME'
+                  ? `Direct assignments for ${activeOfficer.fullName}`
+                  : 'Cross-district oversight view'}
+            </span>
+          </div>
+
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
               {(['ACTIVE', 'CRITICAL', 'ALL'] as const).map((tab) => (
                 <button
@@ -262,7 +355,7 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                     ? 'Active Queue'
                     : tab === 'CRITICAL'
                       ? 'Critical & Escalated'
-                      : 'All Complaints'}
+                      : 'All Statuses'}
                 </button>
               ))}
             </div>
@@ -338,7 +431,8 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                           </p>
                           <p className="font-medium text-slate-900 line-clamp-1">{c.title}</p>
                           <p className="text-xs text-slate-600 mt-0.5">
-                            Reported by {c.citizenName} · {c.ward}
+                            Reported by {c.citizenName} · {c.ward}, {c.district}
+                            {c.pincode ? ` (PIN ${c.pincode})` : ''}
                           </p>
                         </button>
                       </td>
@@ -371,6 +465,19 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                     </tr>
                   );
                 })}
+                {rankedComplaints.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-10 px-4 text-center text-sm text-slate-500">
+                      <p className="font-medium text-slate-700">
+                        No complaints currently match this area filter.
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Reports filed for {describeOfficerJurisdiction(activeOfficer)} will route here
+                        automatically.
+                      </p>
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

@@ -11,6 +11,7 @@ import type {
 import { useCivicStore } from '../context/CivicStore';
 import { formatCivicDate } from '../engines/etrEngine';
 import { FIREBASE_PROJECT_META } from '../lib/firebase';
+import { formatAccountIdentifierForDisplay } from '../utils/phoneAuth';
 import {
   buildAuditLogsCsv,
   downloadTextFile,
@@ -733,7 +734,9 @@ export const AdminConfigView: React.FC = () => {
                     : 'Google Auth Ready (Demo Mode)'}
                 </p>
                 <p className="font-mono text-[11px] text-slate-500 truncate">
-                  {firebaseUser?.email ?? 'Sign in via Header > Sign In'}
+                  {firebaseUser?.email
+                    ? formatAccountIdentifierForDisplay(firebaseUser.email)
+                    : 'Sign in via Header > Sign In'}
                 </p>
               </div>
 

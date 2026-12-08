@@ -14,8 +14,15 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
+    function isVerifiedEmail() {
       return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
     }
 
     function incoming() {
@@ -35,8 +42,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email == 'tejaachowdaryy@gmail.com' ||
+      return isSignedIn() && (
+        (isVerifiedEmail() && request.auth.token.email == 'tejaachowdaryy@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -251,7 +258,7 @@ service cloud.firestore {
     // Citizens (Split Collection PII Isolation)
     // -------------------------------------------------------------------------
     match /citizens/{citizenId} {
-      allow get: if isValidId(citizenId) && isSignedIn() && (existing().uid == request.auth.uid || isOfficer());
+      allow get: if isValidId(citizenId) && isSignedIn() && (resource == null || existing().uid == request.auth.uid || isOfficer());
       allow list: if isSignedIn() && (existing().uid == request.auth.uid || isOfficer());
       allow create: if isValidId(citizenId) && isSignedIn() &&
         isValidCitizenProfile(incoming()) &&
@@ -315,7 +322,7 @@ service cloud.firestore {
     // Complaints (Tiered RBAC & Action-Based Updates)
     // -------------------------------------------------------------------------
     match /complaints/{complaintId} {
-      allow get: if isValidId(complaintId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isOfficer());
+      allow get: if isValidId(complaintId) && isSignedIn() && (resource == null || existing().ownerUid == request.auth.uid || isOfficer());
       allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isOfficer());
       allow create: if isValidId(complaintId) && isVerified() &&
         isValidComplaint(incoming()) &&
@@ -360,7 +367,7 @@ service cloud.firestore {
     // Escalations
     // -------------------------------------------------------------------------
     match /escalations/{escalationId} {
-      allow get: if isValidId(escalationId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isOfficer());
+      allow get: if isValidId(escalationId) && isSignedIn() && (resource == null || existing().ownerUid == request.auth.uid || isOfficer());
       allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isOfficer());
       allow create: if isValidId(escalationId) && isVerified() &&
         isValidEscalation(incoming()) &&

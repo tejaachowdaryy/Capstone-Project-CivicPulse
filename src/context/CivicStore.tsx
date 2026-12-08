@@ -63,6 +63,14 @@ import {
   upsertCitizenProfileInCloud,
 } from '../lib/firebase';
 import { DEFAULT_READINESS_CHECKLIST } from '../utils/exportAndSecurity';
+import {
+  extractMobileFromSyntheticEmail,
+  formatAccountIdentifierForDisplay,
+  formatIndianMobileDisplay,
+  mobileToSyntheticAuthEmail,
+  normalizeIndianMobile,
+  resolveCredentialIdentifier,
+} from '../utils/phoneAuth';
 
 const STORAGE_KEY = 'civicpulse_state_v3';
 
@@ -96,6 +104,7 @@ export interface SubmitComplaintInput {
 
 export interface RegisterCitizenInput {
   fullName: string;
+  loginMethod?: 'phone' | 'email';
   email: string;
   password?: string;
   mobile: string;
@@ -108,6 +117,7 @@ export interface RegisterCitizenInput {
 
 export interface RegisterOfficerInput {
   fullName: string;
+  loginMethod?: 'email' | 'phone';
   employeeId: string;
   designation: string;
   department: Department;
@@ -403,8 +413,15 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // Automatically pick matching officer persona when switching officer role
+  // Automatically pick matching officer persona when switching officer role or signed in as verified officer
   useEffect(() => {
+    if (firebaseUser) {
+      const ownOfficer = state.officers.find((o) => o.uid === firebaseUser.uid && o.active);
+      if (ownOfficer) {
+        setActiveOfficerId(ownOfficer.officerId);
+        return;
+      }
+    }
     if (viewerRole === 'ward_officer') {
       const wardOff = state.officers.find((o) => o.adminLevel === 'ward' && o.active);
       if (wardOff) setActiveOfficerId(wardOff.officerId);
@@ -415,7 +432,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const distOff = state.officers.find((o) => o.adminLevel === 'district' && o.active);
       if (distOff) setActiveOfficerId(distOff.officerId);
     }
-  }, [viewerRole, state.officers]);
+  }, [viewerRole, state.officers, firebaseUser]);
 
   const activeCitizen = useMemo(() => {
     const byId = state.citizens.find((c) => c.citizenId === activeCitizenId);
@@ -424,11 +441,13 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       : undefined;
     const base = byUid ?? byId ?? state.citizens[0];
     if (firebaseUser && viewerRole === 'citizen' && !byUid) {
+      const mobileFromAuth = extractMobileFromSyntheticEmail(firebaseUser.email);
       return {
         ...base,
         uid: firebaseUser.uid,
         fullName: firebaseUser.displayName || base.fullName,
-        email: firebaseUser.email || base.email,
+        email: formatAccountIdentifierForDisplay(firebaseUser.email) || base.email,
+        mobile: mobileFromAuth ? formatIndianMobileDisplay(mobileFromAuth) : base.mobile,
       };
     }
     return base;
@@ -1678,19 +1697,19 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const signInWithEmailAccount = async (
-    email: string,
+    identifier: string,
     password: string
   ): Promise<{ ok: boolean; error?: string }> => {
     setCloudError(null);
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      return { ok: false, error: 'Please enter a valid email address.' };
+    const resolved = resolveCredentialIdentifier(identifier);
+    if (resolved.type === 'invalid') {
+      return { ok: false, error: resolved.error };
     }
     if (password.length < 6) {
       return { ok: false, error: 'Please enter your password (at least 6 characters).' };
     }
     try {
-      await signInWithEmailCredentials(trimmedEmail, password);
+      await signInWithEmailCredentials(resolved.authEmail, password);
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in failed.';
@@ -1698,11 +1717,17 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return {
           ok: false,
           error:
-            'Email/Password Sign-In is not enabled in Firebase Console yet. Use Google Sign-In or enable Email/Password under Firebase Authentication.',
+            'Email/Password Sign-In (required for Mobile & Email login) is not enabled in Firebase Console yet. Use Google Sign-In or enable Email/Password under Firebase Authentication.',
         };
       }
       if (msg.includes('auth/invalid-credential') || msg.includes('auth/wrong-password')) {
-        return { ok: false, error: 'Invalid email or password. Please verify your credentials.' };
+        return {
+          ok: false,
+          error:
+            resolved.type === 'phone'
+              ? 'Invalid mobile number or password. Please verify your credentials.'
+              : 'Invalid email or password. Please verify your credentials.',
+        };
       }
       return { ok: false, error: msg };
     }
@@ -1715,12 +1740,37 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (input.fullName.trim().length < 2) {
       return { ok: false, error: 'Full name must be at least 2 characters.' };
     }
-    if (!input.email.trim().includes('@')) {
-      return { ok: false, error: 'Please enter a valid email address.' };
+
+    const method = input.loginMethod ?? (input.email.trim().includes('@') ? 'email' : 'phone');
+    const normalizedMobile = input.mobile.trim() ? normalizeIndianMobile(input.mobile) : null;
+    const formattedMobile = normalizedMobile
+      ? formatIndianMobileDisplay(normalizedMobile)
+      : input.mobile.trim();
+
+    let authEmail = input.email.trim().toLowerCase();
+
+    if (!firebaseUser) {
+      if (method === 'phone') {
+        if (!normalizedMobile) {
+          return {
+            ok: false,
+            error: 'Please enter a valid 10-digit Indian mobile number (e.g., 9848012345).',
+          };
+        }
+        authEmail = mobileToSyntheticAuthEmail(normalizedMobile);
+      } else {
+        if (!authEmail.includes('@')) {
+          return { ok: false, error: 'Please enter a valid email address.' };
+        }
+      }
+
+      if (!input.password || input.password.length < 8) {
+        return { ok: false, error: 'Password must be at least 8 characters.' };
+      }
+    } else if (!authEmail && !normalizedMobile) {
+      authEmail = firebaseUser.email ?? '';
     }
-    if (!firebaseUser && (!input.password || input.password.length < 8)) {
-      return { ok: false, error: 'Password must be at least 8 characters.' };
-    }
+
     if (!/^[1-9][0-9]{5}$/.test(input.pincode.trim())) {
       return { ok: false, error: 'Please provide a valid 6-digit Indian PIN code.' };
     }
@@ -1731,7 +1781,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!resolvedUser && input.password) {
       try {
         resolvedUser = await registerWithEmailPassword(
-          input.email.trim(),
+          authEmail,
           input.password,
           input.fullName.trim()
         );
@@ -1740,12 +1790,15 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (msg.includes('auth/email-already-in-use')) {
           return {
             ok: false,
-            error: 'An account with this email already exists. Please use the Sign In tab.',
+            error:
+              method === 'phone'
+                ? 'An account with this mobile number already exists. Please use the Sign In tab.'
+                : 'An account with this email already exists. Please use the Sign In tab.',
           };
         }
         if (msg.includes('auth/operation-not-allowed')) {
           note =
-            'Citizen profile registered in active session. (Enable Email/Password in Firebase Auth or sign in with Google to sync directly to Firestore.)';
+            'Citizen profile registered in active session. (Enable Email/Password in Firebase Auth to sync mobile/email logins directly to Firestore.)';
         } else {
           note = `Citizen profile registered in active session (${msg}).`;
         }
@@ -1762,20 +1815,29 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           municipality: input.municipality,
           ward: input.ward,
           preferredLanguage: input.preferredLanguage,
-          mobile: input.mobile.trim(),
+          mobile: formattedMobile,
         });
-        note = 'Verified Citizen account created and saved to Firestore with isolated PII storage.';
+        note =
+          method === 'phone'
+            ? `Mobile login (${formattedMobile}) created with zero billing and saved to Firestore with isolated PII storage.`
+            : 'Verified Citizen account created and saved to Firestore with isolated PII storage.';
       } catch {
         note = 'Account signed in and Citizen profile saved in portal session.';
       }
     }
 
+    const displayContactEmail = input.email.trim()
+      ? input.email.trim()
+      : formattedMobile
+        ? `${formattedMobile} (Mobile Login)`
+        : formatAccountIdentifierForDisplay(resolvedUser?.email);
+
     const newCitizen: CitizenProfile = {
       citizenId,
       uid: resolvedUser?.uid ?? `cit-local-${Date.now().toString(36)}`,
       fullName: input.fullName.trim(),
-      email: input.email.trim(),
-      mobile: input.mobile.trim() || undefined,
+      email: displayContactEmail,
+      mobile: formattedMobile || undefined,
       preferredLanguage: input.preferredLanguage,
       pincode: input.pincode.trim(),
       district: input.district,
@@ -1811,12 +1873,37 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (input.employeeId.trim().length < 3) {
       return { ok: false, error: 'Official Employee / Officer ID is required (e.g., EMP-AP-104).' };
     }
-    if (!input.email.trim().includes('@')) {
-      return { ok: false, error: 'Please enter a valid official email address.' };
+
+    const method = input.loginMethod ?? (input.email.trim().includes('@') ? 'email' : 'phone');
+    const normalizedMobile = input.mobile.trim() ? normalizeIndianMobile(input.mobile) : null;
+    const formattedMobile = normalizedMobile
+      ? formatIndianMobileDisplay(normalizedMobile)
+      : input.mobile.trim();
+
+    let authEmail = input.email.trim().toLowerCase();
+
+    if (!firebaseUser) {
+      if (method === 'phone') {
+        if (!normalizedMobile) {
+          return {
+            ok: false,
+            error: 'Please enter a valid 10-digit Indian official mobile number (e.g., 9848011223).',
+          };
+        }
+        authEmail = mobileToSyntheticAuthEmail(normalizedMobile);
+      } else {
+        if (!authEmail.includes('@')) {
+          return { ok: false, error: 'Please enter a valid official email address.' };
+        }
+      }
+
+      if (!input.password || input.password.length < 8) {
+        return { ok: false, error: 'Password must be at least 8 characters.' };
+      }
+    } else if (!authEmail && !normalizedMobile) {
+      authEmail = firebaseUser.email ?? '';
     }
-    if (!firebaseUser && (!input.password || input.password.length < 8)) {
-      return { ok: false, error: 'Password must be at least 8 characters.' };
-    }
+
     if (!/^[1-9][0-9]{5}$/.test(input.pincode.trim())) {
       return { ok: false, error: 'Please provide a valid 6-digit jurisdiction PIN code.' };
     }
@@ -1827,7 +1914,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!resolvedUser && input.password) {
       try {
         resolvedUser = await registerWithEmailPassword(
-          input.email.trim(),
+          authEmail,
           input.password,
           input.fullName.trim()
         );
@@ -1836,7 +1923,10 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (msg.includes('auth/email-already-in-use')) {
           return {
             ok: false,
-            error: 'An account with this official email already exists. Sign in first, then submit officer verification.',
+            error:
+              method === 'phone'
+                ? 'An account with this mobile number already exists. Sign in first, then submit officer verification.'
+                : 'An account with this official email already exists. Sign in first, then submit officer verification.',
           };
         }
         note =
@@ -1845,6 +1935,12 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const nowIso = new Date().toISOString();
+    const displayEmail = input.email.trim()
+      ? input.email.trim()
+      : formattedMobile
+        ? `${formattedMobile} (Mobile Login)`
+        : formatAccountIdentifierForDisplay(resolvedUser?.email) || 'Not provided';
+
     const application: OfficerRegistrationRequest = {
       applicationId: `OFFAPP-${Date.now().toString(36).toUpperCase().slice(-6)}`,
       uid: resolvedUser?.uid ?? `off-pending-${Date.now().toString(36)}`,
@@ -1857,8 +1953,8 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       district: input.district,
       municipality: input.municipality,
       ward: input.ward || undefined,
-      email: input.email.trim(),
-      mobile: input.mobile.trim() || 'Not provided',
+      email: displayEmail,
+      mobile: formattedMobile || 'Not provided',
       officePhone: input.officePhone.trim() || 'Not provided',
       status: 'Pending Verification',
       submittedAt: nowIso,
