@@ -20,7 +20,11 @@ export const CitizenPortalView: React.FC<Props> = ({ onSelectComplaint, onOpenRe
     citizens,
     setActiveCitizenId,
     complaints,
+    firebaseUser,
+    liveDataOnly,
   } = useCivicStore();
+
+  const showDemoCitizenControls = !firebaseUser && !liveDataOnly;
 
   const [scopeFilter, setScopeFilter] = useState<'mine' | 'all'>('mine');
   const [searchQuery, setSearchQuery] = useState('');
@@ -90,23 +94,25 @@ export const CitizenPortalView: React.FC<Props> = ({ onSelectComplaint, onOpenRe
               <Mic className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{t(language, 'fileByVoice')}</span>
             </button>
-            <div>
-              <label htmlFor="switch-citizen-persona" className="sr-only">
-                Select Demo Citizen Profile
-              </label>
-              <select
-                id="switch-citizen-persona"
-                value={activeCitizen.citizenId}
-                onChange={(e) => setActiveCitizenId(e.target.value)}
-                className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              >
-                {citizens.map((c) => (
-                  <option key={c.citizenId} value={c.citizenId}>
-                    {c.fullName} ({c.citizenId})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {showDemoCitizenControls && (
+              <div>
+                <label htmlFor="switch-citizen-persona" className="sr-only">
+                  Select Demo Citizen Profile
+                </label>
+                <select
+                  id="switch-citizen-persona"
+                  value={activeCitizen.citizenId}
+                  onChange={(e) => setActiveCitizenId(e.target.value)}
+                  className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  {citizens.map((c) => (
+                    <option key={c.citizenId} value={c.citizenId}>
+                      {c.fullName} ({c.citizenId})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </div>
 
@@ -157,17 +163,19 @@ export const CitizenPortalView: React.FC<Props> = ({ onSelectComplaint, onOpenRe
             >
               My Complaints ({myComplaints.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setScopeFilter('all')}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                scopeFilter === 'all'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              All Ward Demo Reports ({complaints.length})
-            </button>
+            {!liveDataOnly && (
+              <button
+                type="button"
+                onClick={() => setScopeFilter('all')}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  scopeFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All Ward Demo Reports ({complaints.length})
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-80">

@@ -762,4 +762,237 @@ test('Officer Desk jurisdiction scoping isolates ward, municipal, and district q
   assert.ok(describeOfficerJurisdiction(vijayawadaWardOfficer).includes('520010'));
 });
 
+test('Officer hierarchy engine builds District -> Municipal -> Ward tree and resolves chain of command', async () => {
+  const {
+    OFFICER_HIERARCHY_TIERS_TOP_DOWN,
+    buildDistrictOfficerHierarchy,
+    buildOfficerCommandChain,
+    getDirectReports,
+    resolveImmediateSupervisor,
+  } = await import('./officerHierarchyEngine');
+
+  assert.deepEqual(
+    OFFICER_HIERARCHY_TIERS_TOP_DOWN.map((t) => t.level),
+    ['state', 'district', 'municipal', 'ward']
+  );
+
+  // Build full tree across all seeded districts
+  const trees = buildDistrictOfficerHierarchy(DEMO_OFFICERS);
+  assert.equal(trees.length, 2);
+  const gunturTree = trees.find((t) => t.district === 'Guntur District');
+  const ntrTree = trees.find((t) => t.district === 'NTR District');
+  assert.ok(gunturTree && ntrTree);
+  assert.equal(ntrTree.districtOfficers.length, 1);
+  assert.equal(gunturTree.districtOfficers.length, 1);
+  assert.ok(ntrTree.municipalityBranches.length >= 2);
+  assert.ok(gunturTree.municipalityBranches.length >= 2);
+
+  // District filter isolates single district
+  const filteredNtr = buildDistrictOfficerHierarchy(DEMO_OFFICERS, { districtFilter: 'NTR District' });
+  assert.equal(filteredNtr.length, 1);
+  assert.equal(filteredNtr[0].district, 'NTR District');
+
+  // Ward officer in Vijayawada Central reports to Vijayawada Municipal Commissioner, who reports to NTR District Officer
+  const wardWaterOfficer = DEMO_OFFICERS.find((o) => o.officerId === 'OFF-DEMO-201')!;
+  const muniCommissioner = DEMO_OFFICERS.find((o) => o.officerId === 'OFF-DEMO-206')!;
+  const districtOfficer = DEMO_OFFICERS.find((o) => o.officerId === 'OFF-DEMO-207')!;
+
+  assert.equal(
+    resolveImmediateSupervisor(wardWaterOfficer, DEMO_OFFICERS)?.officerId,
+    muniCommissioner.officerId
+  );
+  assert.equal(
+    resolveImmediateSupervisor(muniCommissioner, DEMO_OFFICERS)?.officerId,
+    districtOfficer.officerId
+  );
+  assert.equal(resolveImmediateSupervisor(districtOfficer, DEMO_OFFICERS), null);
+
+  // Guntur Ward officer reports to Guntur Municipal Commissioner, NOT NTR District
+  const gunturWardOfficer = DEMO_OFFICERS.find((o) => o.officerId === 'OFF-DEMO-203')!;
+  const gunturMuniSup = resolveImmediateSupervisor(gunturWardOfficer, DEMO_OFFICERS);
+  assert.equal(gunturMuniSup?.district, 'Guntur District');
+  assert.equal(gunturMuniSup?.adminLevel, 'municipal');
+
+  // Direct reports & command chain
+  const muniDirects = getDirectReports(muniCommissioner, DEMO_OFFICERS);
+  assert.ok(muniDirects.some((o) => o.officerId === wardWaterOfficer.officerId));
+
+  const chain = buildOfficerCommandChain(wardWaterOfficer, DEMO_OFFICERS);
+  assert.equal(chain.tier.code, 'L1');
+  assert.equal(chain.supervisor?.officerId, muniCommissioner.officerId);
+  assert.equal(chain.escalationSteps.length, 4);
+  assert.equal(chain.escalationSteps[2].officer?.officerId, districtOfficer.officerId);
+});
+
+test('Officers can only alter complaints in their own jurisdiction, while viewing and escalating other jurisdictions', async () => {
+  const { getOfficerComplaintPermissions } = await import('./priorityAndSurgeEngine');
+
+  const ntrWardOfficer = DEMO_OFFICERS.find((o) => o.pincode === '520010' && o.adminLevel === 'ward')!;
+  const gunturWardOfficer = DEMO_OFFICERS.find((o) => o.pincode === '522002' && o.adminLevel === 'ward')!;
+
+  const ntrComplaint = makeComplaint({
+    complaintId: 'CMP-NTR-1',
+    pincode: '520010',
+    district: 'NTR District',
+    municipality: 'Vijayawada Central',
+    ward: 'Ward 14',
+    assignedOfficerId: ntrWardOfficer.officerId,
+  });
+
+  const gunturComplaint = makeComplaint({
+    complaintId: 'CMP-GNT-1',
+    pincode: '522002',
+    district: 'Guntur District',
+    municipality: 'Guntur Municipal Corporation',
+    ward: 'Ward 12 (Brodipet)',
+    assignedOfficerId: gunturWardOfficer.officerId,
+  });
+
+  // Same-jurisdiction officer: can view, alter status (On Hold / Resolved), and escalate
+  const ownPerms = getOfficerComplaintPermissions(ntrComplaint, ntrWardOfficer, 'ward_officer');
+  assert.equal(ownPerms.isSameJurisdiction, true);
+  assert.equal(ownPerms.canView, true);
+  assert.equal(ownPerms.canMutateStatus, true);
+  assert.equal(ownPerms.canEscalate, true);
+  assert.equal(ownPerms.restrictionReason, null);
+
+  // Cross-district officer: can view and escalate, CANNOT alter status (mark resolved / on hold)
+  const crossPerms = getOfficerComplaintPermissions(gunturComplaint, ntrWardOfficer, 'ward_officer');
+  assert.equal(crossPerms.isSameJurisdiction, false);
+  assert.equal(crossPerms.canView, true);
+  assert.equal(crossPerms.canMutateStatus, false);
+  assert.equal(crossPerms.canEscalate, true);
+  assert.ok(crossPerms.restrictionReason && crossPerms.restrictionReason.includes('Guntur District'));
+
+  // Admin can alter complaints across any jurisdiction
+  const adminPerms = getOfficerComplaintPermissions(gunturComplaint, ntrWardOfficer, 'admin');
+  assert.equal(adminPerms.canMutateStatus, true);
+  assert.equal(adminPerms.canEscalate, true);
+});
+
+test('Live Data Only mode strips all demo alerts and demo audit logs while preserving real live alerts', async () => {
+  const { filterAuditLogsForLiveMode, filterNotificationsForLiveMode } = await import(
+    './priorityAndSurgeEngine'
+  );
+
+  const demoCmp = makeComplaint({ complaintId: 'CMP-2026-1041', isDemoData: true });
+  const liveCmp = makeComplaint({ complaintId: 'CMP-2026-8801', isDemoData: false });
+
+  const mixedNotifications = [
+    {
+      notificationId: 'NOTIF-DEMO-1',
+      recipientRole: 'municipal_officer' as const,
+      recipientOfficerId: 'OFF-DEMO-206',
+      complaintId: 'CMP-2026-1041',
+      title: 'Demo seeded alert',
+      message: 'Demo message',
+      severity: 'critical' as const,
+      read: false,
+      createdAt: '2026-12-08T01:00:00.000Z',
+    },
+    {
+      notificationId: 'NOTIF-1733660000',
+      recipientRole: 'citizen' as const,
+      complaintId: 'CMP-2026-1041',
+      title: 'Action on demo complaint',
+      message: 'Triggered from demo record',
+      severity: 'info' as const,
+      read: false,
+      createdAt: '2026-12-08T02:00:00.000Z',
+    },
+    {
+      notificationId: 'NOTIF-1733669999',
+      recipientRole: 'citizen' as const,
+      complaintId: 'CMP-2026-8801',
+      title: 'Live grievance accepted',
+      message: 'Your real complaint was accepted',
+      severity: 'info' as const,
+      read: false,
+      createdAt: '2026-12-08T03:00:00.000Z',
+      isDemoData: false,
+    },
+  ];
+
+  // Demo mode shows all 3
+  assert.equal(
+    filterNotificationsForLiveMode(mixedNotifications, [demoCmp, liveCmp], false).length,
+    3
+  );
+
+  // Live Data Only mode keeps ONLY the real live alert
+  const liveOnly = filterNotificationsForLiveMode(mixedNotifications, [demoCmp, liveCmp], true);
+  assert.equal(liveOnly.length, 1);
+  assert.equal(liveOnly[0].notificationId, 'NOTIF-1733669999');
+
+  // Audit logs filtering
+  const logs = [
+    {
+      logId: 'AUD-DEMO-001',
+      timestamp: '2026-12-07T06:00:00.000Z',
+      actorUid: 'demo-admin',
+      actorName: 'Demo Admin',
+      actorRole: 'Administrator',
+      section: 'ETR',
+      summary: 'Seeded',
+    },
+    {
+      logId: 'AUD-LIVE-1',
+      timestamp: '2026-12-08T04:00:00.000Z',
+      actorUid: 'real-admin-uid',
+      actorName: 'Real Admin',
+      actorRole: 'Administrator',
+      section: 'SLA',
+      summary: 'Updated SLA',
+      isDemoData: false,
+    },
+  ];
+  assert.equal(filterAuditLogsForLiveMode(logs, true).length, 1);
+  assert.equal(filterAuditLogsForLiveMode(logs, true)[0].logId, 'AUD-LIVE-1');
+});
+
+test('Role portal access enforces strict citizen vs officer vs admin separation and disables role switching', async () => {
+  const { getRolePortalAccess, resolveOfficerViewerRole } = await import(
+    './priorityAndSurgeEngine'
+  );
+
+  // Citizen: ONLY citizen portal + can file complaints; no officer/admin sections; no role switching
+  const citizenAccess = getRolePortalAccess('citizen');
+  assert.deepEqual(citizenAccess.allowedSections, ['citizen']);
+  assert.equal(citizenAccess.defaultSection, 'citizen');
+  assert.equal(citizenAccess.canFileComplaint, true);
+  assert.equal(citizenAccess.canSwitchRoles, false);
+  assert.equal(citizenAccess.canViewAdminDirectoryTabs, false);
+
+  // Officers (L1, L2, L3): Officer Desk + Escalations + Directory (to check escalation officers);
+  // CANNOT file citizen complaints, CANNOT open Citizen Portal or Governance, CANNOT switch roles
+  for (const role of ['ward_officer', 'municipal_officer', 'district_officer'] as const) {
+    const offAccess = getRolePortalAccess(role);
+    assert.deepEqual(offAccess.allowedSections, ['officer', 'escalations', 'directory']);
+    assert.equal(offAccess.defaultSection, 'officer');
+    assert.equal(offAccess.canFileComplaint, false);
+    assert.equal(offAccess.canSwitchRoles, false);
+    assert.equal(offAccess.canSwitchOfficerDesk, false);
+    assert.equal(offAccess.canViewAdminDirectoryTabs, false);
+  }
+
+  // Admin (L4): Governance + Directory + Escalations + Officer Desk oversight;
+  // CANNOT file citizen complaints or open Citizen Portal; no role switching
+  const adminAccess = getRolePortalAccess('admin');
+  assert.deepEqual(adminAccess.allowedSections, ['admin', 'directory', 'escalations', 'officer']);
+  assert.equal(adminAccess.defaultSection, 'admin');
+  assert.equal(adminAccess.canFileComplaint, false);
+  assert.equal(adminAccess.canSwitchRoles, false);
+  assert.equal(adminAccess.canSwitchOfficerDesk, true);
+  assert.equal(adminAccess.canViewAdminDirectoryTabs, true);
+
+  // Officer tier mapping
+  assert.equal(resolveOfficerViewerRole('ward'), 'ward_officer');
+  assert.equal(resolveOfficerViewerRole('municipal'), 'municipal_officer');
+  assert.equal(resolveOfficerViewerRole('district'), 'district_officer');
+  assert.equal(resolveOfficerViewerRole('state'), 'admin');
+});
+
+
+
+
 

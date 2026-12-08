@@ -320,6 +320,7 @@ export interface AuditLogEntry {
   summary: string;
   previousValue?: string;
   newValue?: string;
+  isDemoData?: boolean;
 }
 
 export interface AppNotification {
@@ -333,6 +334,7 @@ export interface AppNotification {
   severity: 'info' | 'warning' | 'critical';
   read: boolean;
   createdAt: string;
+  isDemoData?: boolean;
 }
 
 export interface SurgeAlert {

@@ -1,13 +1,20 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Lock, ShieldCheck, XCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Lock, Network, ShieldCheck, XCircle } from 'lucide-react';
+import type { OfficerProfile } from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
 import { getAdminLevelLabel } from '../engines/escalationEngine';
 import {
   getRedactedCitizenContact,
   getRedactedOfficerContact,
+  getRolePortalAccess,
 } from '../engines/priorityAndSurgeEngine';
+import { OfficerHierarchyView } from './OfficerHierarchyView';
 
-export const IdentityDirectoryView: React.FC = () => {
+interface Props {
+  onOpenOfficerDesk?: (officer: OfficerProfile) => void;
+}
+
+export const IdentityDirectoryView: React.FC<Props> = ({ onOpenOfficerDesk }) => {
   const {
     viewerRole,
     activeCitizen,
@@ -17,7 +24,17 @@ export const IdentityDirectoryView: React.FC = () => {
     officerApplications,
     reviewOfficerApplication,
   } = useCivicStore();
-  const [tab, setTab] = useState<'officers' | 'citizens' | 'applications'>('officers');
+  const [tab, setTab] = useState<'hierarchy' | 'officers' | 'citizens' | 'applications'>(
+    'hierarchy'
+  );
+
+  const roleAccess = getRolePortalAccess(viewerRole);
+
+  useEffect(() => {
+    if (!roleAccess.canViewAdminDirectoryTabs && (tab === 'citizens' || tab === 'applications')) {
+      setTab('hierarchy');
+    }
+  }, [roleAccess.canViewAdminDirectoryTabs, tab]);
 
   const pendingAppsCount = officerApplications.filter(
     (a) => a.status === 'Pending Verification'
@@ -29,11 +46,11 @@ export const IdentityDirectoryView: React.FC = () => {
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
-              Identity, PIN Jurisdiction & Official Authority Directory
+              Officer Command Hierarchy &amp; Jurisdiction Directory
             </h1>
             <p className="text-sm text-slate-600 mt-1">
-              Managed profiles for citizens and PIN-mapped government authorities. Personal contact
-              details are protected by role-based visibility rules.
+              Clear 4-tier escalation structure (Ward → Municipal/Mandal → District → State) and
+              PIN-mapped profiles. Personal contact details are protected by role-based visibility rules.
             </p>
           </div>
           <span className="text-xs font-mono text-slate-500">SEEDED PROFILES: DEMO DATA</span>
@@ -43,6 +60,18 @@ export const IdentityDirectoryView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
             <button
               type="button"
+              onClick={() => setTab('hierarchy')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                tab === 'hierarchy'
+                  ? 'bg-white text-[#0B2A4A] font-semibold shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Network className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Officer Hierarchy</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('officers')}
               className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                 tab === 'officers'
@@ -50,40 +79,48 @@ export const IdentityDirectoryView: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Official Officers DB ({officers.length})
+              Officers Directory ({officers.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setTab('citizens')}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                tab === 'citizens'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Registered Citizens ({citizens.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('applications')}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                tab === 'applications'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Officer Verifications ({pendingAppsCount} Pending)
-            </button>
+            {roleAccess.canViewAdminDirectoryTabs && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setTab('citizens')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    tab === 'citizens'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Registered Citizens ({citizens.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('applications')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    tab === 'applications'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Officer Verifications ({pendingAppsCount} Pending)
+                </button>
+              </>
+            )}
           </div>
 
           <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
             <ShieldCheck className="w-4 h-4 text-blue-700" aria-hidden="true" />
             <span>
-              Viewing as role: <strong className="text-slate-900">{viewerRole}</strong>
+              Viewing as: <strong className="text-slate-900">{roleAccess.roleDisplayLabel}</strong>
             </span>
           </div>
         </div>
       </section>
+
+      {tab === 'hierarchy' && (
+        <OfficerHierarchyView onOpenOfficerDesk={onOpenOfficerDesk} />
+      )}
 
       {tab === 'officers' && (
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -165,7 +202,7 @@ export const IdentityDirectoryView: React.FC = () => {
         </section>
       )}
 
-      {tab === 'citizens' && (
+      {tab === 'citizens' && roleAccess.canViewAdminDirectoryTabs && (
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -231,7 +268,7 @@ export const IdentityDirectoryView: React.FC = () => {
         </section>
       )}
 
-      {tab === 'applications' && (
+      {tab === 'applications' && roleAccess.canViewAdminDirectoryTabs && (
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           {officerApplications.length === 0 ? (
             <div className="p-8 text-center space-y-2">

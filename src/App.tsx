@@ -3,15 +3,18 @@ import {
   Bell,
   Building2,
   ClipboardList,
+  Lock,
+  LogOut,
   Plus,
   Settings,
   ShieldAlert,
   UserCircle2,
   Users,
 } from 'lucide-react';
-import type { ViewerRole } from './types/civic';
+import type { OfficerProfile, ViewerRole } from './types/civic';
 import { CivicProvider, useCivicStore } from './context/CivicStore';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LoginPage } from './components/LoginPage';
 import { CitizenPortalView } from './components/CitizenPortalView';
 import { ComplaintTrackingView } from './components/ComplaintTrackingView';
 import { OfficerDeskView } from './components/OfficerDeskView';
@@ -21,18 +24,11 @@ import { AdminConfigView } from './components/AdminConfigView';
 import { ReportIssueModal } from './components/ReportIssueModal';
 import { AuthAccountModal } from './components/AuthAccountModal';
 import { formatCivicDate } from './engines/etrEngine';
+import { getRolePortalAccess, type PortalSection } from './engines/priorityAndSurgeEngine';
 import { t } from './i18n/translations';
 
-type ActiveSection = 'citizen' | 'officer' | 'escalations' | 'directory' | 'admin';
+type ActiveSection = PortalSection;
 type FontScale = 'sm' | 'md' | 'lg';
-
-const ROLE_OPTIONS: { value: ViewerRole; label: string }[] = [
-  { value: 'citizen', label: 'Citizen' },
-  { value: 'ward_officer', label: 'Ward Officer' },
-  { value: 'municipal_officer', label: 'Municipal Officer' },
-  { value: 'district_officer', label: 'District Officer' },
-  { value: 'admin', label: 'Administrator' },
-];
 
 const CivicSealIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
   <svg
@@ -67,13 +63,20 @@ const CivicPulseShell: React.FC = () => {
     setViewerRole,
     activeCitizen,
     activeOfficer,
+    setActiveOfficerId,
     complaints,
     notifications,
     firebaseUser,
     verifiedRole,
+    handleGoogleSignOut,
     markNotificationRead,
   } = useCivicStore();
 
+  const [sessionEntered, setSessionEntered] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1';
+  });
   const [section, setSection] = useState<ActiveSection>('citizen');
   const [selectedComplaintId, setSelectedComplaintId] = useState<string | null>(null);
   const [reportModalOpen, setReportModalOpen] = useState(false);
@@ -84,6 +87,24 @@ const CivicPulseShell: React.FC = () => {
   useEffect(() => {
     document.documentElement.dataset.fontScale = fontScale;
   }, [fontScale]);
+
+  useEffect(() => {
+    if (firebaseUser) {
+      setSessionEntered(true);
+    }
+  }, [firebaseUser]);
+
+  const roleAccess = useMemo(() => getRolePortalAccess(viewerRole), [viewerRole]);
+
+  useEffect(() => {
+    if (!roleAccess.allowedSections.includes(section)) {
+      setSection(roleAccess.defaultSection);
+      setSelectedComplaintId(null);
+    }
+    if (!roleAccess.canFileComplaint && reportModalOpen) {
+      setReportModalOpen(false);
+    }
+  }, [roleAccess, section, reportModalOpen]);
 
   const selectedComplaint = useMemo(
     () => complaints.find((c) => c.complaintId === selectedComplaintId) ?? null,
@@ -100,7 +121,7 @@ const CivicPulseShell: React.FC = () => {
 
   const unreadCount = roleNotifications.filter((n) => !n.read).length;
 
-  const navItems: {
+  const allNavItems: {
     id: ActiveSection;
     label: string;
     shortLabel: string;
@@ -138,21 +159,52 @@ const CivicPulseShell: React.FC = () => {
     },
   ];
 
+  const visibleNavItems = allNavItems.filter((item) =>
+    roleAccess.allowedSections.includes(item.id)
+  );
+
   const handleNavSelect = (next: ActiveSection) => {
+    if (!roleAccess.allowedSections.includes(next)) return;
     setSection(next);
     setSelectedComplaintId(null);
     setNotifOpen(false);
   };
 
-  const handleRoleChange = (nextRole: ViewerRole) => {
-    setViewerRole(nextRole);
+  const handleEnterFromLogin = (targetRole?: ViewerRole) => {
+    setSessionEntered(true);
     setSelectedComplaintId(null);
-    if (nextRole === 'citizen') setSection('citizen');
-    else if (nextRole === 'admin') setSection('admin');
-    else setSection('officer');
+    if (targetRole && !firebaseUser) {
+      setViewerRole(targetRole);
+      setSection(getRolePortalAccess(targetRole).defaultSection);
+    } else {
+      setSection(getRolePortalAccess(viewerRole).defaultSection);
+    }
   };
 
-  const activeNavLabel = navItems.find((i) => i.id === section)?.label ?? t(language, 'appTitle');
+  const handleReturnToLoginPage = async () => {
+    if (firebaseUser) {
+      await handleGoogleSignOut();
+    }
+    setSelectedComplaintId(null);
+    setNotifOpen(false);
+    setAuthModalOpen(false);
+    setReportModalOpen(false);
+    setSessionEntered(false);
+  };
+
+  const handleOpenOfficerDeskFromHierarchy = (officer: OfficerProfile) => {
+    if (!roleAccess.canSwitchOfficerDesk) return;
+    setActiveOfficerId(officer.officerId);
+    setSelectedComplaintId(null);
+    setSection('officer');
+  };
+
+  if (!firebaseUser && !sessionEntered) {
+    return <LoginPage onEnterPortal={handleEnterFromLogin} />;
+  }
+
+  const activeNavLabel =
+    visibleNavItems.find((i) => i.id === section)?.label ?? t(language, 'appTitle');
 
   const activeIdentityName =
     viewerRole === 'citizen'
@@ -260,7 +312,7 @@ const CivicPulseShell: React.FC = () => {
             href="#main-content"
             onClick={(e) => {
               e.preventDefault();
-              handleNavSelect('citizen');
+              handleNavSelect(roleAccess.defaultSection);
             }}
             className="inline-flex items-center gap-2 sm:gap-2.5 text-[#0B2A4A] whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B2A4A] rounded"
           >
@@ -268,12 +320,12 @@ const CivicPulseShell: React.FC = () => {
             <span className="text-base sm:text-lg font-bold tracking-tight">{t(language, 'appTitle')}</span>
           </a>
 
-          {/* Zone 2: Desktop Horizontal Portal Navigation (5 clean single-line text links) */}
+          {/* Zone 2: Desktop Horizontal Portal Navigation (Strictly scoped to active role) */}
           <nav
             aria-label="Primary Government Portal Navigation"
             className="hidden lg:flex items-center gap-6 h-full"
           >
-            {navItems.map((item) => {
+            {visibleNavItems.map((item) => {
               const isActive = section === item.id;
               return (
                 <button
@@ -371,35 +423,37 @@ const CivicPulseShell: React.FC = () => {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              aria-label="Open Account, Sign In and Role settings"
+              aria-label="Open Account and Registration settings"
               className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 min-h-[40px] text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               <UserCircle2 className="w-4 h-4 shrink-0 text-[#0B2A4A]" aria-hidden="true" />
               <span className="hidden md:inline max-w-[130px] truncate">
-                {firebaseUser ? firebaseUser.displayName || 'Account' : 'Sign In / Role'}
+                {firebaseUser ? firebaseUser.displayName || 'Account' : 'Account'}
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setReportModalOpen(true)}
-              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 min-h-[40px] text-xs font-semibold text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="sm:hidden">{language === 'te' ? 'నమోదు' : 'Report'}</span>
-              <span className="hidden sm:inline">{t(language, 'reportIssue')}</span>
-            </button>
+            {roleAccess.canFileComplaint && (
+              <button
+                type="button"
+                onClick={() => setReportModalOpen(true)}
+                className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 min-h-[40px] text-xs font-semibold text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="sm:hidden">{language === 'te' ? 'నమోదు' : 'Report'}</span>
+                <span className="hidden sm:inline">{t(language, 'reportIssue')}</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Non-sticky Contextual Governance Sub-Bar (Breadcrumbs + Active Role Selector) */}
+      {/* Non-sticky Contextual Governance Sub-Bar (Breadcrumbs + Locked Session Role) */}
       <div className="bg-white border-b border-slate-200 no-print">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-slate-500 min-w-0">
             <button
               type="button"
-              onClick={() => handleNavSelect('citizen')}
+              onClick={() => handleNavSelect(roleAccess.defaultSection)}
               className="hover:text-[#0B2A4A] transition-colors"
             >
               {t(language, 'appTitle')}
@@ -434,21 +488,22 @@ const CivicPulseShell: React.FC = () => {
             </span>
 
             <div className="flex items-center gap-2">
-              <label htmlFor="workspace-role-select" className="text-slate-500 whitespace-nowrap">
-                Role:
-              </label>
-              <select
-                id="workspace-role-select"
-                value={viewerRole}
-                onChange={(e) => handleRoleChange(e.target.value as ViewerRole)}
-                className="px-2.5 py-1 text-xs font-medium bg-slate-50 border border-slate-300 rounded text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B2A4A]"
+              <span
+                data-testid="locked-role-indicator"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-slate-100 border border-slate-200 rounded text-[#0B2A4A] whitespace-nowrap"
               >
-                {ROLE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                <Lock className="w-3 h-3 text-[#0B2A4A]" aria-hidden="true" />
+                <span>Role: {roleAccess.roleDisplayLabel}</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => void handleReturnToLoginPage()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                <span>{firebaseUser ? 'Sign Out' : 'Login Page'}</span>
+              </button>
             </div>
           </div>
         </div>
@@ -457,27 +512,36 @@ const CivicPulseShell: React.FC = () => {
       {/* Main Content Container */}
       <main
         id="main-content"
-        className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 space-y-6"
+        className={`flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 ${
+          visibleNavItems.length > 1 ? 'pb-24 lg:pb-10' : 'pb-10'
+        } space-y-6`}
       >
         {selectedComplaint ? (
           <ComplaintTrackingView
             complaint={selectedComplaint}
             onBack={() => setSelectedComplaintId(null)}
           />
-        ) : section === 'citizen' ? (
+        ) : section === 'citizen' && roleAccess.allowedSections.includes('citizen') ? (
           <CitizenPortalView
             onSelectComplaint={(id) => setSelectedComplaintId(id)}
             onOpenReportModal={() => setReportModalOpen(true)}
           />
-        ) : section === 'officer' ? (
-          <OfficerDeskView onSelectComplaint={(id) => setSelectedComplaintId(id)} />
-        ) : section === 'escalations' ? (
+        ) : section === 'officer' && roleAccess.allowedSections.includes('officer') ? (
+          <OfficerDeskView
+            onSelectComplaint={(id) => setSelectedComplaintId(id)}
+            onOpenHierarchy={() => handleNavSelect('directory')}
+          />
+        ) : section === 'escalations' && roleAccess.allowedSections.includes('escalations') ? (
           <EscalationDashboardView onSelectComplaint={(id) => setSelectedComplaintId(id)} />
-        ) : section === 'directory' ? (
-          <IdentityDirectoryView />
-        ) : (
+        ) : section === 'directory' && roleAccess.allowedSections.includes('directory') ? (
+          <IdentityDirectoryView
+            onOpenOfficerDesk={
+              roleAccess.canSwitchOfficerDesk ? handleOpenOfficerDeskFromHierarchy : undefined
+            }
+          />
+        ) : roleAccess.allowedSections.includes('admin') ? (
           <AdminConfigView />
-        )}
+        ) : null}
 
         {/* Institutional Public Service Footer */}
         <footer className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 no-print">
@@ -489,67 +553,81 @@ const CivicPulseShell: React.FC = () => {
           </div>
           <div className="flex flex-wrap items-center gap-4">
             <p>ETR is an indicative estimate tracked separately from Official SLA deadlines.</p>
-            <button
-              type="button"
-              onClick={() => handleNavSelect('admin')}
-              className="text-[#0B2A4A] hover:underline font-medium whitespace-nowrap"
-            >
-              Governance & Readiness
-            </button>
+            {roleAccess.allowedSections.includes('admin') && (
+              <button
+                type="button"
+                onClick={() => handleNavSelect('admin')}
+                className="text-[#0B2A4A] hover:underline font-medium whitespace-nowrap"
+              >
+                Governance & Readiness
+              </button>
+            )}
           </div>
         </footer>
       </main>
 
-      {/* Fixed Mobile Thumb-Zone Bottom Navigation Bar (56px height -> total sticky <= 13.3% of 844px) */}
-      <nav
-        aria-label="Mobile Primary Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print"
-      >
-        <div className="grid grid-cols-5 h-14">
-          {navItems.map((item) => {
-            const isActive = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavSelect(item.id)}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
-                  isActive ? 'text-[#0B2A4A] font-semibold' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                {isActive && (
-                  <span
-                    className="absolute top-0 inset-x-3 h-0.5 bg-[#0B2A4A]"
-                    aria-hidden="true"
-                  />
-                )}
-                {item.icon}
-                <span className="text-[10px] leading-tight whitespace-nowrap">
-                  {item.shortLabel}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* Fixed Mobile Thumb-Zone Bottom Navigation Bar (Only shown when role has multiple sections) */}
+      {visibleNavItems.length > 1 && (
+        <nav
+          aria-label="Mobile Primary Navigation"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print"
+        >
+          <div
+            className={`grid h-14 ${
+              visibleNavItems.length === 2
+                ? 'grid-cols-2'
+                : visibleNavItems.length === 3
+                  ? 'grid-cols-3'
+                  : 'grid-cols-4'
+            }`}
+          >
+            {visibleNavItems.map((item) => {
+              const isActive = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavSelect(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+                    isActive ? 'text-[#0B2A4A] font-semibold' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {isActive && (
+                    <span
+                      className="absolute top-0 inset-x-3 h-0.5 bg-[#0B2A4A]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {item.icon}
+                  <span className="text-[10px] leading-tight whitespace-nowrap">
+                    {item.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
-      {/* Report Issue Modal */}
-      <ReportIssueModal
-        open={reportModalOpen}
-        onClose={() => setReportModalOpen(false)}
-        onCreated={(created) => {
-          setReportModalOpen(false);
-          setSection('citizen');
-          setSelectedComplaintId(created.complaintId);
-        }}
-      />
+      {/* Report Issue Modal (Citizens only) */}
+      {roleAccess.canFileComplaint && (
+        <ReportIssueModal
+          open={reportModalOpen}
+          onClose={() => setReportModalOpen(false)}
+          onCreated={(created) => {
+            setReportModalOpen(false);
+            setSection('citizen');
+            setSelectedComplaintId(created.complaintId);
+          }}
+        />
+      )}
 
-      {/* Identity, Authentication & Role Modal */}
+      {/* Identity, Authentication & Locked Role Modal */}
       <AuthAccountModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onRoleChange={handleRoleChange}
+        onReturnToLoginPage={() => void handleReturnToLoginPage()}
       />
     </div>
   );

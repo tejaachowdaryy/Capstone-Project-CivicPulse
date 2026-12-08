@@ -36,6 +36,10 @@ import {
 } from '../engines/escalationEngine';
 import {
   computePriorityScore,
+  filterAuditLogsForLiveMode,
+  filterNotificationsForLiveMode,
+  getOfficerComplaintPermissions,
+  resolveOfficerViewerRole,
   routeAuthorityByLocation,
   routeDepartmentForCategory,
 } from '../engines/priorityAndSurgeEngine';
@@ -240,11 +244,19 @@ function loadInitialState(): PersistedState {
 export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<PersistedState>(() => loadInitialState());
   const [language, setLanguage] = useState<Language>('en');
-  const [viewerRole, setViewerRole] = useState<ViewerRole>('citizen');
+  const [viewerRole, setViewerRoleState] = useState<ViewerRole>('citizen');
   const [activeCitizenId, setActiveCitizenId] = useState<string>(DEMO_CITIZENS[0].citizenId);
   const [activeOfficerId, setActiveOfficerId] = useState<string>(DEMO_OFFICERS[0].officerId);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [verifiedRole, setVerifiedRole] = useState<VerifiedAuthRole | null>(null);
+
+  // Guarded role setter: authenticated users are strictly locked to their server-verified role.
+  const setViewerRole = (nextRole: ViewerRole) => {
+    if (firebaseUser && verifiedRole) {
+      return;
+    }
+    setViewerRoleState(nextRole);
+  };
   const [firestoreOnline, setFirestoreOnline] = useState<boolean>(false);
   const [authReady, setAuthReady] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
@@ -302,11 +314,11 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const resolved = await resolveVerifiedRole(user);
         setVerifiedRole(resolved);
         if (resolved === 'admin') {
-          setViewerRole('admin');
+          setViewerRoleState('admin');
         } else if (resolved === 'officer') {
-          setViewerRole('ward_officer');
+          setViewerRoleState('ward_officer');
         } else {
-          setViewerRole('citizen');
+          setViewerRoleState('citizen');
         }
 
         await upsertCitizenProfileInCloud(user, {
@@ -413,12 +425,15 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // Automatically pick matching officer persona when switching officer role or signed in as verified officer
+  // Automatically lock officer profile & exact tier (L1/L2/L3) when signed in as verified officer
   useEffect(() => {
     if (firebaseUser) {
       const ownOfficer = state.officers.find((o) => o.uid === firebaseUser.uid && o.active);
       if (ownOfficer) {
         setActiveOfficerId(ownOfficer.officerId);
+        if (verifiedRole === 'officer') {
+          setViewerRoleState(resolveOfficerViewerRole(ownOfficer.adminLevel));
+        }
         return;
       }
     }
@@ -432,7 +447,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const distOff = state.officers.find((o) => o.adminLevel === 'district' && o.active);
       if (distOff) setActiveOfficerId(distOff.officerId);
     }
-  }, [viewerRole, state.officers, firebaseUser]);
+  }, [viewerRole, state.officers, firebaseUser, verifiedRole]);
 
   const activeCitizen = useMemo(() => {
     const byId = state.citizens.find((c) => c.citizenId === activeCitizenId);
@@ -440,18 +455,20 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ? state.citizens.find((c) => c.uid === firebaseUser.uid)
       : undefined;
     const base = byUid ?? byId ?? state.citizens[0];
-    if (firebaseUser && viewerRole === 'citizen' && !byUid) {
+    if (firebaseUser && !byUid) {
       const mobileFromAuth = extractMobileFromSyntheticEmail(firebaseUser.email);
       return {
         ...base,
+        citizenId: `CIT-${firebaseUser.uid.slice(0, 6).toUpperCase()}`,
         uid: firebaseUser.uid,
-        fullName: firebaseUser.displayName || base.fullName,
-        email: formatAccountIdentifierForDisplay(firebaseUser.email) || base.email,
-        mobile: mobileFromAuth ? formatIndianMobileDisplay(mobileFromAuth) : base.mobile,
+        fullName: firebaseUser.displayName || 'Registered Citizen',
+        email: formatAccountIdentifierForDisplay(firebaseUser.email) || '',
+        mobile: mobileFromAuth ? formatIndianMobileDisplay(mobileFromAuth) : '',
+        isDemoData: false,
       };
     }
     return base;
-  }, [state.citizens, activeCitizenId, firebaseUser, viewerRole]);
+  }, [state.citizens, activeCitizenId, firebaseUser]);
 
   const activeOfficer = useMemo(() => {
     return state.officers.find((o) => o.officerId === activeOfficerId) ?? state.officers[0];
@@ -762,6 +779,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           severity: autoCandidate.triggerType === 'critical_auto' ? 'critical' : 'warning',
           read: false,
           createdAt: nowIso,
+          isDemoData: createdComplaint.isDemoData,
         });
       }
     }
@@ -791,6 +809,12 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nowIso = now.toISOString();
 
     setState((prev) => {
+      const target = prev.complaints.find((c) => c.complaintId === complaintId);
+      if (!target) return prev;
+      if (!getOfficerComplaintPermissions(target, activeOfficer, viewerRole).canMutateStatus) {
+        return prev;
+      }
+
       const updatedComplaints = prev.complaints.map((c) => {
         if (c.complaintId !== complaintId) return c;
         const assignedOfficer =
@@ -841,6 +865,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         severity: 'info',
         read: false,
         createdAt: nowIso,
+        isDemoData: target.isDemoData,
       };
 
       return {
@@ -863,8 +888,14 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nowIso = now.toISOString();
 
     setState((prev) => {
+      const targetComplaint = prev.complaints.find((c) => c.complaintId === complaintId);
       const targetOfficer = prev.officers.find((o) => o.officerId === officerId);
-      if (!targetOfficer) return prev;
+      if (!targetComplaint || !targetOfficer) return prev;
+      if (
+        !getOfficerComplaintPermissions(targetComplaint, activeOfficer, viewerRole).canMutateStatus
+      ) {
+        return prev;
+      }
 
       const updatedComplaints = prev.complaints.map((c) => {
         if (c.complaintId !== complaintId) return c;
@@ -930,6 +961,14 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nowIso = now.toISOString();
 
     setState((prev) => {
+      const targetComplaint = prev.complaints.find((c) => c.complaintId === complaintId);
+      if (!targetComplaint) return prev;
+      if (
+        !getOfficerComplaintPermissions(targetComplaint, activeOfficer, viewerRole).canMutateStatus
+      ) {
+        return prev;
+      }
+
       const addedEscalations: EscalationRecord[] = [];
       const addedNotifications: AppNotification[] = [];
 
@@ -1052,6 +1091,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             severity: 'warning',
             read: false,
             createdAt: nowIso,
+            isDemoData: next.isDemoData,
           });
         }
 
@@ -1069,6 +1109,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           severity: newStatus === 'On Hold' ? 'warning' : 'info',
           read: false,
           createdAt: nowIso,
+          isDemoData: targetComplaint.isDemoData,
         });
       }
 
@@ -1163,6 +1204,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         severity: 'warning',
         read: false,
         createdAt: nowIso,
+        isDemoData: target.isDemoData,
       };
 
       return {
@@ -1252,6 +1294,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         severity: 'warning',
         read: false,
         createdAt: nowIso,
+        isDemoData: target.isDemoData,
       };
 
       return {
@@ -1320,6 +1363,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         severity: 'info',
         read: false,
         createdAt: nowIso,
+        isDemoData: targetEsc.isDemoData,
       };
 
       return {
@@ -1420,6 +1464,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const addedNotifs: AppNotification[] = [];
 
       const nextComplaints = prev.complaints.map((c) => {
+        if (liveDataOnly && c.isDemoData) return c;
         const candidate = evaluateAutoEscalation(c, nextEscalations, prev.config, now);
         if (!candidate) return c;
         triggeredCount += 1;
@@ -1449,6 +1494,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           severity: 'warning',
           read: false,
           createdAt: nowIso,
+          isDemoData: c.isDemoData,
         });
 
         let updated: Complaint = {
@@ -2075,6 +2121,16 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [liveDataOnly, state.escalations]
   );
 
+  const visibleNotifications = useMemo(
+    () => filterNotificationsForLiveMode(state.notifications, state.complaints, liveDataOnly),
+    [liveDataOnly, state.notifications, state.complaints]
+  );
+
+  const visibleAuditLogs = useMemo(
+    () => filterAuditLogsForLiveMode(state.auditLogs, liveDataOnly),
+    [liveDataOnly, state.auditLogs]
+  );
+
   return (
     <CivicContext.Provider
       value={{
@@ -2092,8 +2148,8 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         complaints: visibleComplaints,
         escalations: visibleEscalations,
         config: state.config,
-        auditLogs: state.auditLogs,
-        notifications: state.notifications,
+        auditLogs: visibleAuditLogs,
+        notifications: visibleNotifications,
         readinessChecklist: state.readinessChecklist,
         firebaseUser,
         verifiedRole,

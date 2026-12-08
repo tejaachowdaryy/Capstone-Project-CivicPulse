@@ -346,6 +346,44 @@ export const DEMO_OFFICERS: OfficerProfile[] = [
     active: true,
     isDemoData: true,
   },
+  {
+    officerId: 'OFF-DEMO-211',
+    employeeId: 'EMP-DEMO-5202',
+    uid: 'demo-officer-211',
+    fullName: 'K. Prabhakar Reddy',
+    designation: 'Municipal Commissioner',
+    department: 'General Administration',
+    adminLevel: 'municipal',
+    pincode: '522002',
+    district: 'Guntur District',
+    municipality: 'Guntur Municipal Corporation',
+    privateContact: {
+      email: 'commissioner.gnt@demo.gov.local',
+      mobile: '+91-90002-22002',
+      officePhone: '0863-220-2002',
+    },
+    active: true,
+    isDemoData: true,
+  },
+  {
+    officerId: 'OFF-DEMO-212',
+    employeeId: 'EMP-DEMO-6302',
+    uid: 'demo-officer-212',
+    fullName: 'S. Sailaja Kumari IAS (Demo)',
+    designation: 'District Grievance Officer',
+    department: 'General Administration',
+    adminLevel: 'district',
+    pincode: '522004',
+    district: 'Guntur District',
+    municipality: 'Guntur Collectorate',
+    privateContact: {
+      email: 'dgo.guntur@demo.gov.local',
+      mobile: '+91-90002-33002',
+      officePhone: '0863-220-3002',
+    },
+    active: true,
+    isDemoData: true,
+  },
 ];
 
 const REFERENCE_NOW = new Date('2026-12-08T05:30:00.000Z');
@@ -1232,6 +1270,7 @@ export function buildInitialDemoState(): {
         'Initialized illustrative category/severity ETR baselines (Road 7/4/2d, Water 5/2/1d, Sanitation 5/3/1d, Waste 3/2/1d).',
       previousValue: 'Unconfigured',
       newValue: 'Standard Illustrative Demo Table',
+      isDemoData: true,
     },
     {
       logId: 'AUD-DEMO-002',
@@ -1244,6 +1283,7 @@ export function buildInitialDemoState(): {
         'Enabled immediate escalation for Critical public safety complaints and automatic escalation when ETR exceeds official SLA.',
       previousValue: 'Manual only',
       newValue: 'Critical Immediate + ETR>SLA Auto-Escalation Enabled',
+      isDemoData: true,
     },
   ];
 
@@ -1258,6 +1298,7 @@ export function buildInitialDemoState(): {
       severity: 'critical',
       read: true,
       createdAt: '2026-12-08T01:31:00.000Z',
+      isDemoData: true,
     },
     {
       notificationId: 'NOTIF-DEMO-2',
@@ -1269,6 +1310,7 @@ export function buildInitialDemoState(): {
       severity: 'warning',
       read: false,
       createdAt: '2026-12-07T14:20:00.000Z',
+      isDemoData: true,
     },
     {
       notificationId: 'NOTIF-DEMO-3',
@@ -1280,6 +1322,7 @@ export function buildInitialDemoState(): {
       severity: 'warning',
       read: false,
       createdAt: '2026-12-07T17:00:00.000Z',
+      isDemoData: true,
     },
     {
       notificationId: 'NOTIF-DEMO-4',
@@ -1291,6 +1334,7 @@ export function buildInitialDemoState(): {
       severity: 'info',
       read: false,
       createdAt: '2026-12-04T15:35:00.000Z',
+      isDemoData: true,
     },
   ];
 

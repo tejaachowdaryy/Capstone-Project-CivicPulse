@@ -1,4 +1,6 @@
 import type {
+  AppNotification,
+  AuditLogEntry,
   AuthorityRoutingMatch,
   CitizenProfile,
   Complaint,
@@ -425,3 +427,192 @@ export function getRedactedCitizenContact(
     isRedacted: true,
   };
 }
+
+export interface OfficerComplaintPermissions {
+  isSameJurisdiction: boolean;
+  canView: boolean;
+  canMutateStatus: boolean;
+  canEscalate: boolean;
+  restrictionReason: string | null;
+}
+
+/**
+ * Enforces jurisdiction-level write permissions for officers:
+ * - Administrators can alter any complaint.
+ * - Officers can ONLY alter (accept, assign, start work, log inspection, place On Hold, mark Resolved)
+ *   complaints belonging to their own jurisdiction.
+ * - For complaints in another district or other jurisdiction, officers can VIEW and ESCALATE only.
+ */
+export function getOfficerComplaintPermissions(
+  complaint: Complaint,
+  officer: OfficerProfile,
+  viewerRole: ViewerRole
+): OfficerComplaintPermissions {
+  if (viewerRole === 'admin') {
+    return {
+      isSameJurisdiction: true,
+      canView: true,
+      canMutateStatus: true,
+      canEscalate: true,
+      restrictionReason: null,
+    };
+  }
+
+  if (viewerRole === 'citizen') {
+    return {
+      isSameJurisdiction: false,
+      canView: true,
+      canMutateStatus: false,
+      canEscalate: false,
+      restrictionReason: 'Sign in with an Officer or Administrator account to perform officer actions.',
+    };
+  }
+
+  const sameJurisdiction = isComplaintInOfficerJurisdiction(complaint, officer);
+  if (sameJurisdiction) {
+    return {
+      isSameJurisdiction: true,
+      canView: true,
+      canMutateStatus: true,
+      canEscalate: true,
+      restrictionReason: null,
+    };
+  }
+
+  const complaintArea = [
+    complaint.ward,
+    complaint.municipality,
+    complaint.district,
+    complaint.pincode ? `PIN ${complaint.pincode}` : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  return {
+    isSameJurisdiction: false,
+    canView: true,
+    canMutateStatus: false,
+    canEscalate: true,
+    restrictionReason: `Cross-jurisdiction complaint (${complaintArea}). Officers can only alter status (Accept, On Hold, Resolved) within their own jurisdiction (${describeOfficerJurisdiction(
+      officer
+    )}). You may view details and escalate this issue to the appropriate authority.`,
+  };
+}
+
+/**
+ * Filters out demo/seeded alerts whenever Live Data Only mode is enabled,
+ * including legacy cached localStorage alerts lacking an explicit isDemoData flag.
+ */
+export function filterNotificationsForLiveMode(
+  notifications: AppNotification[],
+  allComplaints: Pick<Complaint, 'complaintId' | 'isDemoData'>[],
+  liveDataOnly: boolean
+): AppNotification[] {
+  if (!liveDataOnly) return notifications;
+
+  const demoComplaintIds = new Set(
+    allComplaints.filter((c) => c.isDemoData).map((c) => c.complaintId)
+  );
+
+  return notifications.filter((n) => {
+    if (n.isDemoData) return false;
+    if (n.notificationId.startsWith('NOTIF-DEMO-')) return false;
+    if (n.recipientOfficerId?.startsWith('OFF-DEMO-')) return false;
+    if (n.recipientCitizenId?.startsWith('CIT-DEMO-')) return false;
+    if (n.complaintId && demoComplaintIds.has(n.complaintId)) return false;
+    return true;
+  });
+}
+
+/**
+ * Filters out seeded demo audit log entries whenever Live Data Only mode is enabled.
+ */
+export function filterAuditLogsForLiveMode(
+  auditLogs: AuditLogEntry[],
+  liveDataOnly: boolean
+): AuditLogEntry[] {
+  if (!liveDataOnly) return auditLogs;
+  return auditLogs.filter(
+    (entry) =>
+      !entry.isDemoData &&
+      !entry.logId.startsWith('AUD-DEMO-') &&
+      entry.actorUid !== 'demo-admin'
+  );
+}
+
+export type PortalSection = 'citizen' | 'officer' | 'escalations' | 'directory' | 'admin';
+
+export interface RolePortalAccess {
+  allowedSections: PortalSection[];
+  defaultSection: PortalSection;
+  canFileComplaint: boolean;
+  canSwitchRoles: boolean;
+  canSwitchOfficerDesk: boolean;
+  canViewAdminDirectoryTabs: boolean;
+  roleDisplayLabel: string;
+}
+
+/**
+ * Maps an officer's administrative level to their locked portal ViewerRole.
+ */
+export function resolveOfficerViewerRole(adminLevel: OfficerProfile['adminLevel']): ViewerRole {
+  if (adminLevel === 'state') return 'admin';
+  if (adminLevel === 'district') return 'district_officer';
+  if (adminLevel === 'municipal') return 'municipal_officer';
+  return 'ward_officer';
+}
+
+/**
+ * Enforces strict separation of duties across Citizen, Officer, and Administrator sessions:
+ * - Citizens: can ONLY file complaints and monitor progress on Citizen Portal.
+ * - Officers (L1-L3): can ONLY receive/handle complaints on Officer Desk, manage Escalations,
+ *   and inspect Officer Hierarchy / Directory to check available officers for escalations.
+ *   Officers CANNOT file citizen complaints or access Governance.
+ * - Administrators (L4): can manage Governance, Directory (including verifications), Escalations,
+ *   and Officer Desk oversight. Admins CANNOT file citizen complaints.
+ * - In-portal role switching is disabled for all roles.
+ */
+export function getRolePortalAccess(viewerRole: ViewerRole): RolePortalAccess {
+  if (viewerRole === 'citizen') {
+    return {
+      allowedSections: ['citizen'],
+      defaultSection: 'citizen',
+      canFileComplaint: true,
+      canSwitchRoles: false,
+      canSwitchOfficerDesk: false,
+      canViewAdminDirectoryTabs: false,
+      roleDisplayLabel: 'Citizen',
+    };
+  }
+
+  if (viewerRole === 'admin') {
+    return {
+      allowedSections: ['admin', 'directory', 'escalations', 'officer'],
+      defaultSection: 'admin',
+      canFileComplaint: false,
+      canSwitchRoles: false,
+      canSwitchOfficerDesk: true,
+      canViewAdminDirectoryTabs: true,
+      roleDisplayLabel: 'Administrator (L4)',
+    };
+  }
+
+  const officerLabel =
+    viewerRole === 'district_officer'
+      ? 'District Officer (L3)'
+      : viewerRole === 'municipal_officer'
+        ? 'Municipal Officer (L2)'
+        : 'Ward Officer (L1)';
+
+  return {
+    allowedSections: ['officer', 'escalations', 'directory'],
+    defaultSection: 'officer',
+    canFileComplaint: false,
+    canSwitchRoles: false,
+    canSwitchOfficerDesk: false,
+    canViewAdminDirectoryTabs: false,
+    roleDisplayLabel: officerLabel,
+  };
+}
+
+

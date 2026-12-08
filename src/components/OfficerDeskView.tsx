@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  Lock,
   MapPin,
+  Network,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -15,23 +17,26 @@ import type { AdminLevel, Complaint, Department } from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
 import { formatCivicDate, formatRemainingTime } from '../engines/etrEngine';
 import { getAdminLevelLabel } from '../engines/escalationEngine';
+import { buildOfficerCommandChain } from '../engines/officerHierarchyEngine';
 import {
   describeOfficerJurisdiction,
   detectEarlyWarningSurges,
   filterComplaintsByOfficerScope,
+  getOfficerComplaintPermissions,
+  getRolePortalAccess,
+  isComplaintInOfficerJurisdiction,
   type OfficerQueueScope,
 } from '../engines/priorityAndSurgeEngine';
 import { buildComplaintsCsv, downloadTextFile } from '../utils/exportAndSecurity';
 
 interface Props {
   onSelectComplaint: (complaintId: string) => void;
+  onOpenHierarchy?: () => void;
 }
 
-export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
+export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHierarchy }) => {
   const {
     viewerRole,
-    verifiedRole,
-    firebaseUser,
     activeOfficer,
     officers,
     setActiveOfficerId,
@@ -42,10 +47,6 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
     manualEscalateComplaint,
     runAutoEscalationSweep,
   } = useCivicStore();
-
-  // Verified non-admin live officers are restricted strictly to their own jurisdiction/assigned queue.
-  const canViewAllDistricts =
-    viewerRole === 'admin' || verifiedRole === 'admin' || !firebaseUser || verifiedRole !== 'officer';
 
   const [queueScope, setQueueScope] = useState<OfficerQueueScope>(() =>
     viewerRole === 'admin' ? 'ALL_DISTRICTS' : 'MY_JURISDICTION'
@@ -61,7 +62,7 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
     } else {
       setQueueScope('MY_JURISDICTION');
     }
-  }, [viewerRole, activeOfficer.officerId, canViewAllDistricts]);
+  }, [viewerRole, activeOfficer.officerId]);
 
   // Action form states for selected complaint
   const [assignOfficerId, setAssignOfficerId] = useState<string>(officers[0]?.officerId ?? '');
@@ -83,11 +84,10 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
     [complaints, activeOfficer]
   );
 
-  const scopedComplaints = useMemo(() => {
-    const effectiveScope: OfficerQueueScope =
-      !canViewAllDistricts && queueScope === 'ALL_DISTRICTS' ? 'MY_JURISDICTION' : queueScope;
-    return filterComplaintsByOfficerScope(complaints, activeOfficer, effectiveScope);
-  }, [complaints, activeOfficer, queueScope, canViewAllDistricts]);
+  const scopedComplaints = useMemo(
+    () => filterComplaintsByOfficerScope(complaints, activeOfficer, queueScope),
+    [complaints, activeOfficer, queueScope]
+  );
 
   const surges = useMemo(
     () => detectEarlyWarningSurges(scopedComplaints),
@@ -112,7 +112,16 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
   const selectedComplaint: Complaint | undefined =
     rankedComplaints.find((c) => c.complaintId === selectedId) ?? rankedComplaints[0];
 
+  const selectedPerms = useMemo(
+    () =>
+      selectedComplaint
+        ? getOfficerComplaintPermissions(selectedComplaint, activeOfficer, viewerRole)
+        : null,
+    [selectedComplaint, activeOfficer, viewerRole]
+  );
+
   const isAuthorizedOfficer = viewerRole !== 'citizen';
+  const canSwitchOfficerDesk = getRolePortalAccess(viewerRole).canSwitchOfficerDesk;
 
   const handleRunSweep = () => {
     const count = runAutoEscalationSweep();
@@ -172,6 +181,11 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
     setActionError(null);
   };
 
+  const activeCommandChain = useMemo(
+    () => buildOfficerCommandChain(activeOfficer, officers),
+    [activeOfficer, officers]
+  );
+
   return (
     <div className="space-y-6">
       {/* Officer Profile Bar */}
@@ -181,11 +195,15 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span>Officer Operations Desk</span>
               <span aria-hidden="true">·</span>
+              <span className="font-mono font-semibold text-[#0B2A4A]">
+                {activeCommandChain.tier.code} ({getAdminLevelLabel(activeOfficer.adminLevel)})
+              </span>
+              <span aria-hidden="true">·</span>
               <span className="font-mono text-slate-700">{activeOfficer.employeeId}</span>
               <span aria-hidden="true">·</span>
-              <span>{getAdminLevelLabel(activeOfficer.adminLevel)}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">DEMO DATA</span>
+              <span className="font-mono">
+                {activeOfficer.isDemoData ? 'DEMO DATA' : 'VERIFIED OFFICER'}
+              </span>
             </div>
             <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
               {activeOfficer.fullName} — {activeOfficer.designation}
@@ -196,27 +214,66 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
               <span aria-hidden="true">·</span>
               <span>{describeOfficerJurisdiction(activeOfficer)}</span>
             </p>
+            <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+              <span className="inline-flex items-center gap-1.5">
+                <Network className="w-3.5 h-3.5 text-[#0B2A4A]" aria-hidden="true" />
+                <span>
+                  Reports to:{' '}
+                  <strong className="text-slate-900">
+                    {activeCommandChain.supervisor
+                      ? `${activeCommandChain.supervisor.fullName} (${activeCommandChain.supervisor.designation})`
+                      : 'State Oversight & Portal Admin (L4)'}
+                  </strong>
+                </span>
+              </span>
+              {activeCommandChain.directReports.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    Oversees:{' '}
+                    <strong className="text-slate-900">
+                      {activeCommandChain.directReports.length} direct{' '}
+                      {activeCommandChain.directReports.length === 1 ? 'officer' : 'officers'}
+                    </strong>
+                  </span>
+                </>
+              )}
+              {onOpenHierarchy && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={onOpenHierarchy}
+                    className="font-semibold text-[#0B2A4A] hover:underline"
+                  >
+                    View Full Officer Hierarchy →
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <div>
-              <label htmlFor="officer-persona-select" className="sr-only">
-                Active Officer Persona
-              </label>
-              <select
-                id="officer-persona-select"
-                value={activeOfficer.officerId}
-                onChange={(e) => setActiveOfficerId(e.target.value)}
-                className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              >
-                {officers.map((o) => (
-                  <option key={o.officerId} value={o.officerId}>
-                    {o.fullName} — {o.designation} ({o.district}
-                    {o.pincode ? ` · ${o.pincode}` : ''})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {canSwitchOfficerDesk && (
+              <div>
+                <label htmlFor="officer-persona-select" className="sr-only">
+                  Inspect Officer Desk (Admin Oversight)
+                </label>
+                <select
+                  id="officer-persona-select"
+                  value={activeOfficer.officerId}
+                  onChange={(e) => setActiveOfficerId(e.target.value)}
+                  className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  {officers.map((o) => (
+                    <option key={o.officerId} value={o.officerId}>
+                      {o.fullName} — {o.designation} ({o.district}
+                      {o.pincode ? ` · ${o.pincode}` : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <button
               type="button"
               onClick={handleRunSweep}
@@ -315,26 +372,28 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
               >
                 Assigned to Me ({assignedToMeComplaints.length})
               </button>
-              {canViewAllDistricts && (
-                <button
-                  type="button"
-                  onClick={() => setQueueScope('ALL_DISTRICTS')}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
-                    queueScope === 'ALL_DISTRICTS'
-                      ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
-                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  All Districts ({complaints.length})
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setQueueScope('ALL_DISTRICTS')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                  queueScope === 'ALL_DISTRICTS'
+                    ? 'border-[#0B2A4A] bg-[#0B2A4A] text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {viewerRole === 'admin'
+                  ? `All Districts (${complaints.length})`
+                  : `All Districts · View & Escalate (${complaints.length})`}
+              </button>
             </div>
             <span className="text-[11px] text-slate-500">
               {queueScope === 'MY_JURISDICTION'
-                ? `Scoped to ${describeOfficerJurisdiction(activeOfficer)}`
+                ? `Scoped to ${describeOfficerJurisdiction(activeOfficer)} (Full Control)`
                 : queueScope === 'ASSIGNED_TO_ME'
                   ? `Direct assignments for ${activeOfficer.fullName}`
-                  : 'Cross-district oversight view'}
+                  : viewerRole === 'admin'
+                    ? 'Administrator cross-district oversight'
+                    : 'Other jurisdictions are read-only & escalate-only'}
             </span>
           </div>
 
@@ -428,6 +487,10 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                           <p className="text-xs font-mono text-slate-500">
                             {c.complaintId} · {c.status}
                             {c.requiresImmediateSafetyReview ? ' · SAFETY FLAG' : ''}
+                            {viewerRole !== 'admin' &&
+                            !isComplaintInOfficerJurisdiction(c, activeOfficer)
+                              ? ' · OTHER JURISDICTION (VIEW & ESCALATE ONLY)'
+                              : ''}
                           </p>
                           <p className="font-medium text-slate-900 line-clamp-1">{c.title}</p>
                           <p className="text-xs text-slate-600 mt-0.5">
@@ -548,68 +611,92 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
               {!isAuthorizedOfficer ? (
                 <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-3">
                   Switch to Ward Officer, Municipal Officer, District Officer, or Administrator role
-                  in the sidebar to execute officer actions.
+                  in the header bar to execute officer actions.
                 </p>
               ) : (
                 <div className="space-y-5">
-                  {/* Quick Workflow Stage Buttons */}
-                  <div className="flex flex-wrap gap-2">
-                    {selectedComplaint.status === 'Submitted' && (
-                      <button
-                        type="button"
-                        onClick={() => acceptComplaint(selectedComplaint.complaintId)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800"
-                      >
-                        <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                        Accept Complaint
-                      </button>
-                    )}
-                    {selectedComplaint.status !== 'In Progress' &&
-                      selectedComplaint.status !== 'Resolved' &&
-                      selectedComplaint.status !== 'Closed' && (
+                  {/* Cross-Jurisdiction Write-Lock Notice */}
+                  {selectedPerms && !selectedPerms.canMutateStatus && (
+                    <div
+                      role="status"
+                      className="p-3.5 bg-amber-50 border border-amber-300 rounded-md text-xs text-amber-950 space-y-1"
+                    >
+                      <p className="font-semibold flex items-center gap-1.5 text-amber-900">
+                        <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Other Jurisdiction — View &amp; Escalate Only</span>
+                      </p>
+                      <p className="leading-relaxed">{selectedPerms.restrictionReason}</p>
+                    </div>
+                  )}
+
+                  {/* Quick Workflow Stage Buttons (Same Jurisdiction or Admin Only) */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      {selectedComplaint.status === 'Submitted' && (
                         <button
                           type="button"
-                          onClick={() =>
-                            updateComplaintStatus(
-                              selectedComplaint.complaintId,
-                              'In Progress',
-                              actionNote.trim() ||
-                                'Field team mobilized and active remediation started.'
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                          disabled={!selectedPerms?.canMutateStatus}
+                          onClick={() => acceptComplaint(selectedComplaint.complaintId)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                          Start Work (Recalculate ETR)
+                          <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                          Accept Complaint
                         </button>
                       )}
-                    {selectedComplaint.status !== 'Resolved' &&
-                      selectedComplaint.status !== 'Closed' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateComplaintStatus(
-                              selectedComplaint.complaintId,
-                              'Resolved',
-                              actionNote.trim() ||
-                                'Remediation completed and site verification photo uploaded.'
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          Mark Resolved
-                        </button>
-                      )}
+                      {selectedComplaint.status !== 'In Progress' &&
+                        selectedComplaint.status !== 'Resolved' &&
+                        selectedComplaint.status !== 'Closed' && (
+                          <button
+                            type="button"
+                            disabled={!selectedPerms?.canMutateStatus}
+                            onClick={() =>
+                              updateComplaintStatus(
+                                selectedComplaint.complaintId,
+                                'In Progress',
+                                actionNote.trim() ||
+                                  'Field team mobilized and active remediation started.'
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                            Start Work (Recalculate ETR)
+                          </button>
+                        )}
+                      {selectedComplaint.status !== 'Resolved' &&
+                        selectedComplaint.status !== 'Closed' && (
+                          <button
+                            type="button"
+                            disabled={!selectedPerms?.canMutateStatus}
+                            onClick={() =>
+                              updateComplaintStatus(
+                                selectedComplaint.complaintId,
+                                'Resolved',
+                                actionNote.trim() ||
+                                  'Remediation completed and site verification photo uploaded.'
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Mark Resolved
+                          </button>
+                        )}
+                    </div>
                   </div>
 
-                  {/* Assign Officer & Field Staff */}
+                  {/* Assign Officer & Field Staff (Same Jurisdiction Only) */}
                   <form
                     onSubmit={handleAssignSubmit}
-                    className="pt-4 border-t border-slate-200 space-y-2.5"
+                    className={`pt-4 border-t border-slate-200 space-y-2.5 ${
+                      !selectedPerms?.canMutateStatus ? 'opacity-55' : ''
+                    }`}
                   >
-                    <h3 className="text-xs font-semibold text-slate-900">
-                      Assign Responsible Officer & Field Staff
+                    <h3 className="text-xs font-semibold text-slate-900 flex items-center justify-between">
+                      <span>Assign Responsible Officer &amp; Field Staff</span>
+                      {!selectedPerms?.canMutateStatus && (
+                        <span className="font-mono text-[11px] text-slate-500">Same Jurisdiction Only</span>
+                      )}
                     </h3>
                     <div className="grid grid-cols-1 gap-2">
                       <label htmlFor="assign-officer-sel" className="sr-only">
@@ -617,9 +704,10 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                       </label>
                       <select
                         id="assign-officer-sel"
+                        disabled={!selectedPerms?.canMutateStatus}
                         value={assignOfficerId}
                         onChange={(e) => setAssignOfficerId(e.target.value)}
-                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-100 disabled:cursor-not-allowed"
                       >
                         {officers
                           .filter((o) => o.active)
@@ -635,24 +723,33 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                       <input
                         id="field-staff-input"
                         type="text"
+                        disabled={!selectedPerms?.canMutateStatus}
                         value={fieldStaffInput}
                         onChange={(e) => setFieldStaffInput(e.target.value)}
                         placeholder="Field staff name (e.g., K. Prakash — Technician)"
-                        className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                        className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md disabled:bg-slate-100 disabled:cursor-not-allowed"
                       />
                     </div>
                     <button
                       type="submit"
-                      className="px-3.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200"
+                      disabled={!selectedPerms?.canMutateStatus}
+                      className="px-3.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 disabled:cursor-not-allowed"
                     >
-                      Save Assignment & Recalculate ETR
+                      Save Assignment &amp; Recalculate ETR
                     </button>
                   </form>
 
-                  {/* Field Inspection Additional Scope & Place On Hold */}
-                  <div className="pt-4 border-t border-slate-200 space-y-3">
-                    <h3 className="text-xs font-semibold text-slate-900">
-                      Inspection Scope / Place On Hold (Dynamic ETR Update)
+                  {/* Field Inspection Additional Scope & Place On Hold (Same Jurisdiction Only) */}
+                  <div
+                    className={`pt-4 border-t border-slate-200 space-y-3 ${
+                      !selectedPerms?.canMutateStatus ? 'opacity-55' : ''
+                    }`}
+                  >
+                    <h3 className="text-xs font-semibold text-slate-900 flex items-center justify-between">
+                      <span>Inspection Scope / Place On Hold (Dynamic ETR Update)</span>
+                      {!selectedPerms?.canMutateStatus && (
+                        <span className="font-mono text-[11px] text-slate-500">Same Jurisdiction Only</span>
+                      )}
                     </h3>
                     <div className="flex items-center gap-2">
                       <label htmlFor="inspection-hours" className="text-xs text-slate-600 shrink-0">
@@ -663,14 +760,16 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                         type="number"
                         min={1}
                         max={120}
+                        disabled={!selectedPerms?.canMutateStatus}
                         value={inspectionHours}
                         onChange={(e) => setInspectionHours(Number(e.target.value))}
-                        className="w-20 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md"
+                        className="w-20 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md disabled:bg-slate-100 disabled:cursor-not-allowed"
                       />
                       <button
                         type="button"
+                        disabled={!selectedPerms?.canMutateStatus}
                         onClick={handleLogInspection}
-                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:cursor-not-allowed"
                       >
                         Log Inspection Scope
                       </button>
@@ -683,28 +782,32 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                       <input
                         id="hold-reason-input"
                         type="text"
+                        disabled={!selectedPerms?.canMutateStatus}
                         value={holdReason}
                         onChange={(e) => setHoldReason(e.target.value)}
                         placeholder="Hold dependency (e.g., Awaiting utility clearance)"
-                        className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                        className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-md disabled:bg-slate-100 disabled:cursor-not-allowed"
                       />
                       <button
                         type="button"
+                        disabled={!selectedPerms?.canMutateStatus}
                         onClick={handlePlaceOnHold}
-                        className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 whitespace-nowrap"
+                        className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 whitespace-nowrap disabled:cursor-not-allowed"
                       >
                         Place On Hold
                       </button>
                     </div>
                   </div>
 
-                  {/* Manual Officer Escalation */}
+                  {/* Manual Officer Escalation (Permitted for Same AND Other Jurisdictions) */}
                   <form
                     onSubmit={handleManualEscalate}
                     className="pt-4 border-t border-slate-200 space-y-2.5"
                   >
                     <h3 className="text-xs font-semibold text-slate-900">
-                      Manual Escalation (Mandatory Reason)
+                      {selectedPerms && !selectedPerms.canMutateStatus
+                        ? 'Escalate Cross-Jurisdiction Complaint (Mandatory Reason)'
+                        : 'Manual Escalation (Mandatory Reason)'}
                     </h3>
                     <div className="flex items-center gap-2">
                       <label htmlFor="manual-esc-level" className="text-xs text-slate-600">
@@ -729,7 +832,11 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
                       rows={2}
                       value={manualEscReason}
                       onChange={(e) => setManualEscReason(e.target.value)}
-                      placeholder="Enter mandatory reason for escalation..."
+                      placeholder={
+                        selectedPerms && !selectedPerms.canMutateStatus
+                          ? 'Enter reason to escalate this cross-district issue to the responsible district/municipal authority...'
+                          : 'Enter mandatory reason for escalation...'
+                      }
                       className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md"
                     />
                     <button
