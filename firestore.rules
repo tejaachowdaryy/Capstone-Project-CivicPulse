@@ -322,8 +322,12 @@ service cloud.firestore {
     // Complaints (Tiered RBAC & Action-Based Updates)
     // -------------------------------------------------------------------------
     match /complaints/{complaintId} {
-      allow get: if isValidId(complaintId) && isSignedIn() && (resource == null || existing().ownerUid == request.auth.uid || isOfficer());
-      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isOfficer());
+      allow get: if isValidId(complaintId) && isSignedIn();
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        isOfficer() ||
+        existing().status in ['Submitted', 'Accepted', 'Assigned', 'In Progress', 'On Hold', 'Resolved', 'Closed', 'Reopened']
+      );
       allow create: if isValidId(complaintId) && isVerified() &&
         isValidComplaint(incoming()) &&
         incoming().ownerUid == request.auth.uid &&
@@ -367,8 +371,12 @@ service cloud.firestore {
     // Escalations
     // -------------------------------------------------------------------------
     match /escalations/{escalationId} {
-      allow get: if isValidId(escalationId) && isSignedIn() && (resource == null || existing().ownerUid == request.auth.uid || isOfficer());
-      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isOfficer());
+      allow get: if isValidId(escalationId) && isSignedIn();
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        isOfficer() ||
+        existing().status in ['Pending', 'Acknowledged', 'Resolved']
+      );
       allow create: if isValidId(escalationId) && isVerified() &&
         isValidEscalation(incoming()) &&
         incoming().createdAt == request.time &&

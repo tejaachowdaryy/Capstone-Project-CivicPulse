@@ -135,8 +135,8 @@ const CivicPulseShell: React.FC = () => {
     },
     {
       id: 'officer',
-      label: t(language, 'navOfficer'),
-      shortLabel: t(language, 'navOfficerShort'),
+      label: viewerRole === 'citizen' ? 'Officer Works' : t(language, 'navOfficer'),
+      shortLabel: viewerRole === 'citizen' ? 'Works' : t(language, 'navOfficerShort'),
       icon: <Building2 className="w-4 h-4" aria-hidden="true" />,
     },
     {
@@ -193,7 +193,7 @@ const CivicPulseShell: React.FC = () => {
   };
 
   const handleOpenOfficerDeskFromHierarchy = (officer: OfficerProfile) => {
-    if (!roleAccess.canSwitchOfficerDesk) return;
+    if (!roleAccess.canSwitchOfficerDesk && !roleAccess.canBrowsePublicOfficerWorks) return;
     setActiveOfficerId(officer.officerId);
     setSelectedComplaintId(null);
     setSection('officer');
@@ -525,6 +525,8 @@ const CivicPulseShell: React.FC = () => {
           <CitizenPortalView
             onSelectComplaint={(id) => setSelectedComplaintId(id)}
             onOpenReportModal={() => setReportModalOpen(true)}
+            onInspectOfficerWorks={handleOpenOfficerDeskFromHierarchy}
+            onOpenDirectory={() => handleNavSelect('directory')}
           />
         ) : section === 'officer' && roleAccess.allowedSections.includes('officer') ? (
           <OfficerDeskView
@@ -536,7 +538,9 @@ const CivicPulseShell: React.FC = () => {
         ) : section === 'directory' && roleAccess.allowedSections.includes('directory') ? (
           <IdentityDirectoryView
             onOpenOfficerDesk={
-              roleAccess.canSwitchOfficerDesk ? handleOpenOfficerDeskFromHierarchy : undefined
+              roleAccess.canSwitchOfficerDesk || roleAccess.canBrowsePublicOfficerWorks
+                ? handleOpenOfficerDeskFromHierarchy
+                : undefined
             }
           />
         ) : roleAccess.allowedSections.includes('admin') ? (

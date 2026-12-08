@@ -6,7 +6,6 @@ import {
   Building2,
   CheckCircle2,
   KeyRound,
-  Lock,
   LogIn,
   Mail,
   Phone,
@@ -1021,40 +1020,6 @@ export const LoginPage: React.FC<Props> = ({ onEnterPortal }) => {
                   );
                 })}
               </ol>
-            </section>
-
-            {/* Statutory Jurisdiction & Security Mandate Card */}
-            <section className="bg-white border border-slate-300/90 rounded-lg p-5 space-y-3 shadow-xs">
-              <h2 className="text-sm font-bold text-[#0B2A4A] flex items-center gap-2">
-                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Jurisdiction &amp; Security Mandate</span>
-              </h2>
-              <ul className="space-y-2.5 text-xs text-slate-700 leading-relaxed">
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0B2A4A] shrink-0">01.</span>
-                  <span>
-                    <strong className="text-slate-900">PIN-Code Auto-Routing:</strong> Grievances
-                    route directly to the responsible Ward/Village officer for that district and
-                    department.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0B2A4A] shrink-0">02.</span>
-                  <span>
-                    <strong className="text-slate-900">Same-Jurisdiction Write Lock:</strong>{' '}
-                    Officers can alter status (Accept, On Hold, Mark Resolved) only within their own
-                    jurisdiction. Other districts are strictly view-and-escalate only.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0B2A4A] shrink-0">03.</span>
-                  <span>
-                    <strong className="text-slate-900">Zero-Billing Auth &amp; RBAC Privacy:</strong>{' '}
-                    Citizens may register using any 10-digit Indian mobile number with password at
-                    zero SMS cost; personal contacts stay masked from unauthorized roles.
-                  </span>
-                </li>
-              </ul>
             </section>
           </aside>
         </div>

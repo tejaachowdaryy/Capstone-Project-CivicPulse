@@ -543,7 +543,11 @@ export const OfficerHierarchyView: React.FC<Props> = ({ onOpenOfficerDesk }) => 
                       className="w-full mt-2 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] transition-colors"
                     >
                       <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Open Officer Desk for This Jurisdiction</span>
+                      <span>
+                        {viewerRole === 'citizen'
+                          ? 'View Works Under This Officer'
+                          : 'Open Officer Desk for This Jurisdiction'}
+                      </span>
                       <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   )}

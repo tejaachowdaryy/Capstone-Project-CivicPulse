@@ -542,12 +542,15 @@ export function filterAuditLogsForLiveMode(
 
 export type PortalSection = 'citizen' | 'officer' | 'escalations' | 'directory' | 'admin';
 
+export type CitizenComplaintScope = 'MY_COMPLAINTS' | 'MY_AREA' | 'MY_DISTRICT';
+
 export interface RolePortalAccess {
   allowedSections: PortalSection[];
   defaultSection: PortalSection;
   canFileComplaint: boolean;
   canSwitchRoles: boolean;
   canSwitchOfficerDesk: boolean;
+  canBrowsePublicOfficerWorks: boolean;
   canViewAdminDirectoryTabs: boolean;
   roleDisplayLabel: string;
 }
@@ -564,22 +567,24 @@ export function resolveOfficerViewerRole(adminLevel: OfficerProfile['adminLevel'
 
 /**
  * Enforces strict separation of duties across Citizen, Officer, and Administrator sessions:
- * - Citizens: can ONLY file complaints and monitor progress on Citizen Portal.
- * - Officers (L1-L3): can ONLY receive/handle complaints on Officer Desk, manage Escalations,
- *   and inspect Officer Hierarchy / Directory to check available officers for escalations.
- *   Officers CANNOT file citizen complaints or access Governance.
+ * - Citizens: can file complaints & monitor their area/village on Citizen Portal,
+ *   plus view Officer Works (read-only), Escalations (read-only), and Officer Directory/Hierarchy.
+ *   Citizens CANNOT alter complaints as officers, acknowledge escalations, or access Governance.
+ * - Officers (L1-L3): can receive/handle complaints on Officer Desk (same jurisdiction write-lock),
+ *   manage Escalations, and inspect Officer Hierarchy / Directory. Cannot file citizen complaints.
  * - Administrators (L4): can manage Governance, Directory (including verifications), Escalations,
- *   and Officer Desk oversight. Admins CANNOT file citizen complaints.
+ *   and Officer Desk oversight. Cannot file citizen complaints.
  * - In-portal role switching is disabled for all roles.
  */
 export function getRolePortalAccess(viewerRole: ViewerRole): RolePortalAccess {
   if (viewerRole === 'citizen') {
     return {
-      allowedSections: ['citizen'],
+      allowedSections: ['citizen', 'officer', 'escalations', 'directory'],
       defaultSection: 'citizen',
       canFileComplaint: true,
       canSwitchRoles: false,
       canSwitchOfficerDesk: false,
+      canBrowsePublicOfficerWorks: true,
       canViewAdminDirectoryTabs: false,
       roleDisplayLabel: 'Citizen',
     };
@@ -592,6 +597,7 @@ export function getRolePortalAccess(viewerRole: ViewerRole): RolePortalAccess {
       canFileComplaint: false,
       canSwitchRoles: false,
       canSwitchOfficerDesk: true,
+      canBrowsePublicOfficerWorks: true,
       canViewAdminDirectoryTabs: true,
       roleDisplayLabel: 'Administrator (L4)',
     };
@@ -602,7 +608,7 @@ export function getRolePortalAccess(viewerRole: ViewerRole): RolePortalAccess {
       ? 'District Officer (L3)'
       : viewerRole === 'municipal_officer'
         ? 'Municipal Officer (L2)'
-        : 'Ward Officer (L1)';
+        : 'Village / Ward Officer (L1)';
 
   return {
     allowedSections: ['officer', 'escalations', 'directory'],
@@ -610,9 +616,102 @@ export function getRolePortalAccess(viewerRole: ViewerRole): RolePortalAccess {
     canFileComplaint: false,
     canSwitchRoles: false,
     canSwitchOfficerDesk: false,
+    canBrowsePublicOfficerWorks: false,
     canViewAdminDirectoryTabs: false,
     roleDisplayLabel: officerLabel,
   };
 }
+
+/**
+ * Filters complaints for Citizen Portal visibility:
+ * - MY_COMPLAINTS: Grievances filed by this citizen.
+ * - MY_AREA: All grievances in the same village/ward or PIN code so every resident in that area can track local issues.
+ * - MY_DISTRICT: All grievances in the citizen's district for broader civic transparency.
+ */
+export function filterComplaintsForCitizenScope(
+  complaints: Complaint[],
+  citizen: Pick<CitizenProfile, 'citizenId' | 'uid' | 'ward' | 'municipality' | 'district' | 'pincode'>,
+  scope: CitizenComplaintScope
+): Complaint[] {
+  const norm = (v?: string) => (v ?? '').trim().toLowerCase();
+
+  if (scope === 'MY_COMPLAINTS') {
+    return complaints.filter(
+      (c) => c.citizenId === citizen.citizenId || (Boolean(citizen.uid) && c.ownerUid === citizen.uid)
+    );
+  }
+
+  if (scope === 'MY_AREA') {
+    const citPin = norm(citizen.pincode);
+    const citWard = norm(citizen.ward);
+    const citMuni = norm(citizen.municipality);
+    const citDist = norm(citizen.district);
+
+    return complaints.filter((c) => {
+      if (citPin && norm(c.pincode) === citPin) return true;
+      if (citWard && norm(c.ward) === citWard && (!citDist || norm(c.district) === citDist)) {
+        return true;
+      }
+      if (!citWard && citMuni && norm(c.municipality) === citMuni && norm(c.district) === citDist) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // MY_DISTRICT
+  const citDist = norm(citizen.district);
+  if (!citDist) return complaints;
+  return complaints.filter((c) => norm(c.district) === citDist);
+}
+
+export interface AreaSupervisionChain {
+  villageHeadOfficers: OfficerProfile[]; // L1 Ward / Village Officers for this area
+  municipalOfficer: OfficerProfile | null; // L2 Municipal / Mandal Officer
+  districtOfficer: OfficerProfile | null; // L3 District Officer
+}
+
+/**
+ * Resolves the active L1 (Village/Ward Head) -> L2 (Municipal/Mandal) -> L3 (District)
+ * supervising officers responsible for a citizen's village/ward/PIN area.
+ */
+export function resolveAreaSupervisionChain(
+  location: { district: string; municipality: string; ward?: string; pincode?: string },
+  officers: OfficerProfile[]
+): AreaSupervisionChain {
+  const norm = (v?: string) => (v ?? '').trim().toLowerCase();
+  const active = officers.filter((o) => o.active);
+  const dist = norm(location.district);
+  const muni = norm(location.municipality);
+  const ward = norm(location.ward);
+  const pin = norm(location.pincode);
+
+  const villageHeadOfficers = active.filter((o) => {
+    if (o.adminLevel !== 'ward') return false;
+    if (pin && norm(o.pincode) === pin) return true;
+    if (ward && norm(o.ward) === ward && norm(o.district) === dist) return true;
+    return false;
+  });
+
+  const municipalOfficer =
+    active.find(
+      (o) =>
+        o.adminLevel === 'municipal' &&
+        norm(o.district) === dist &&
+        (norm(o.municipality) === muni || (pin && norm(o.pincode) === pin))
+    ) ??
+    active.find((o) => o.adminLevel === 'municipal' && norm(o.district) === dist) ??
+    null;
+
+  const districtOfficer =
+    active.find((o) => o.adminLevel === 'district' && norm(o.district) === dist) ?? null;
+
+  return {
+    villageHeadOfficers,
+    municipalOfficer,
+    districtOfficer,
+  };
+}
+
 
 

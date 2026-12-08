@@ -43,17 +43,14 @@ export const IdentityDirectoryView: React.FC<Props> = ({ onOpenOfficerDesk }) =>
   return (
     <div className="space-y-6">
       <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
-              Officer Command Hierarchy &amp; Jurisdiction Directory
-            </h1>
-            <p className="text-sm text-slate-600 mt-1">
-              Clear 4-tier escalation structure (Ward → Municipal/Mandal → District → State) and
-              PIN-mapped profiles. Personal contact details are protected by role-based visibility rules.
-            </p>
-          </div>
-          <span className="text-xs font-mono text-slate-500">SEEDED PROFILES: DEMO DATA</span>
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+            Officer Command Hierarchy &amp; Availability Directory
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            View available officers across Village / Ward (L1) → Municipal / Mandal (L2) →
+            District (L3) → State (L4) and inspect the works under each officer.
+          </p>
         </div>
 
         <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
@@ -176,7 +173,7 @@ export const IdentityDirectoryView: React.FC<Props> = ({ onOpenOfficerDesk }) =>
                               : 'text-slate-500 font-medium'
                           }
                         >
-                          {off.active ? 'Active' : 'Inactive'}
+                          {off.active ? 'Available · Active' : 'Unavailable'}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 align-top text-xs font-mono">

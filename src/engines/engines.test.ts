@@ -955,15 +955,17 @@ test('Role portal access enforces strict citizen vs officer vs admin separation 
     './priorityAndSurgeEngine'
   );
 
-  // Citizen: ONLY citizen portal + can file complaints; no officer/admin sections; no role switching
+  // Citizen: Citizen Portal + read-only Officer Works, Escalations, Directory; can file complaints; no Governance; no role switching
   const citizenAccess = getRolePortalAccess('citizen');
-  assert.deepEqual(citizenAccess.allowedSections, ['citizen']);
+  assert.deepEqual(citizenAccess.allowedSections, ['citizen', 'officer', 'escalations', 'directory']);
   assert.equal(citizenAccess.defaultSection, 'citizen');
   assert.equal(citizenAccess.canFileComplaint, true);
   assert.equal(citizenAccess.canSwitchRoles, false);
+  assert.equal(citizenAccess.canSwitchOfficerDesk, false);
+  assert.equal(citizenAccess.canBrowsePublicOfficerWorks, true);
   assert.equal(citizenAccess.canViewAdminDirectoryTabs, false);
 
-  // Officers (L1, L2, L3): Officer Desk + Escalations + Directory (to check escalation officers);
+  // Officers (L1, L2, L3): Officer Desk + Escalations + Directory;
   // CANNOT file citizen complaints, CANNOT open Citizen Portal or Governance, CANNOT switch roles
   for (const role of ['ward_officer', 'municipal_officer', 'district_officer'] as const) {
     const offAccess = getRolePortalAccess(role);
@@ -991,6 +993,92 @@ test('Role portal access enforces strict citizen vs officer vs admin separation 
   assert.equal(resolveOfficerViewerRole('district'), 'district_officer');
   assert.equal(resolveOfficerViewerRole('state'), 'admin');
 });
+
+test('Same-village / area complaints are visible to all citizens in that area and supervised by L1->L2->L3 officers', async () => {
+  const { filterComplaintsForCitizenScope, resolveAreaSupervisionChain } = await import(
+    './priorityAndSurgeEngine'
+  );
+  const { DEMO_OFFICERS } = await import('../data/demoSeed');
+
+  const villagerA = {
+    citizenId: 'CIT-VILL-A',
+    uid: 'uid-vill-a',
+    ward: 'Ward 14',
+    municipality: 'Vijayawada Central',
+    district: 'NTR District',
+    pincode: '520010',
+  };
+
+  const villagerAComplaint = makeComplaint({
+    complaintId: 'CMP-V1',
+    ownerUid: 'uid-vill-a',
+    citizenId: 'CIT-VILL-A',
+    ward: 'Ward 14',
+    municipality: 'Vijayawada Central',
+    district: 'NTR District',
+    pincode: '520010',
+  });
+  const neighborComplaintSameVillage = makeComplaint({
+    complaintId: 'CMP-V2',
+    ownerUid: 'uid-vill-b',
+    citizenId: 'CIT-VILL-B',
+    ward: 'Ward 14',
+    municipality: 'Vijayawada Central',
+    district: 'NTR District',
+    pincode: '520010',
+  });
+  const sameDistrictOtherWard = makeComplaint({
+    complaintId: 'CMP-V3',
+    ownerUid: 'uid-other-ward',
+    citizenId: 'CIT-OTHER-W',
+    ward: 'Ibrahimpatnam Village',
+    municipality: 'Ibrahimpatnam Mandal',
+    district: 'NTR District',
+    pincode: '521456',
+  });
+  const otherDistrictComplaint = makeComplaint({
+    complaintId: 'CMP-G1',
+    ownerUid: 'uid-guntur',
+    citizenId: 'CIT-GUNTUR',
+    ward: 'Brodipet Ward 4',
+    municipality: 'Guntur Municipal Corporation',
+    district: 'Guntur District',
+    pincode: '522002',
+  });
+
+  const all = [
+    villagerAComplaint,
+    neighborComplaintSameVillage,
+    sameDistrictOtherWard,
+    otherDistrictComplaint,
+  ];
+
+  // MY_COMPLAINTS: only villagerA's own
+  assert.deepEqual(
+    filterComplaintsForCitizenScope(all, villagerA, 'MY_COMPLAINTS').map((c) => c.complaintId),
+    ['CMP-V1']
+  );
+
+  // MY_AREA: BOTH villagerA and neighbor in the same village/ward/PIN can see each other's issues
+  assert.deepEqual(
+    filterComplaintsForCitizenScope(all, villagerA, 'MY_AREA').map((c) => c.complaintId),
+    ['CMP-V1', 'CMP-V2']
+  );
+
+  // MY_DISTRICT: all NTR District complaints, excluding Guntur District
+  assert.deepEqual(
+    filterComplaintsForCitizenScope(all, villagerA, 'MY_DISTRICT').map((c) => c.complaintId),
+    ['CMP-V1', 'CMP-V2', 'CMP-V3']
+  );
+
+  // Supervision chain resolves Village/Ward Head (L1) -> Municipal (L2) -> District (L3)
+  const chain = resolveAreaSupervisionChain(villagerA, DEMO_OFFICERS);
+  assert.ok(chain.villageHeadOfficers.length >= 1);
+  assert.equal(chain.municipalOfficer?.adminLevel, 'municipal');
+  assert.equal(chain.districtOfficer?.adminLevel, 'district');
+  assert.equal(chain.districtOfficer?.district, 'NTR District');
+});
+
 
 
 

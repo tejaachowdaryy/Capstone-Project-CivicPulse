@@ -321,13 +321,27 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setViewerRoleState('citizen');
         }
 
-        await upsertCitizenProfileInCloud(user, {
+        const syncedCitizen = await upsertCitizenProfileInCloud(user, {
           pincode: DEMO_CITIZENS[0].pincode,
           district: DEMO_CITIZENS[0].district,
           municipality: DEMO_CITIZENS[0].municipality,
           ward: DEMO_CITIZENS[0].ward,
           preferredLanguage: 'en',
-        }).catch(() => {});
+          overwriteExisting: false,
+        }).catch(() => null);
+
+        if (syncedCitizen) {
+          setState((prev) => ({
+            ...prev,
+            citizens: [
+              syncedCitizen,
+              ...prev.citizens.filter(
+                (c) => c.citizenId !== syncedCitizen.citizenId && c.uid !== syncedCitizen.uid
+              ),
+            ],
+          }));
+          setActiveCitizenId(syncedCitizen.citizenId);
+        }
 
         const streams = ['complaints', 'officers', 'escalations', 'systemConfig'];
         if (resolved === 'admin') streams.push('officerApplications');
@@ -1854,7 +1868,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let citizenId = `CIT-${Date.now().toString(36).toUpperCase().slice(-6)}`;
     if (resolvedUser) {
       try {
-        citizenId = await upsertCitizenProfileInCloud(resolvedUser, {
+        const synced = await upsertCitizenProfileInCloud(resolvedUser, {
           fullName: input.fullName.trim(),
           pincode: input.pincode.trim(),
           district: input.district,
@@ -1862,7 +1876,9 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ward: input.ward,
           preferredLanguage: input.preferredLanguage,
           mobile: formattedMobile,
+          overwriteExisting: true,
         });
+        citizenId = synced.citizenId;
         note =
           method === 'phone'
             ? `Mobile login (${formattedMobile}) created with zero billing and saved to Firestore with isolated PII storage.`

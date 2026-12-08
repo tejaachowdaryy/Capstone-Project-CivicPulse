@@ -185,6 +185,8 @@ export async function resolveVerifiedRole(user: User): Promise<VerifiedAuthRole>
 
 /**
  * Provisions or syncs an authenticated citizen's profile + isolated private contact document.
+ * By default (overwriteExisting = false), an existing cloud profile's registered village/ward/PIN
+ * is preserved and returned rather than overwritten with fallback defaults.
  */
 export async function upsertCitizenProfileInCloud(
   user: User,
@@ -192,8 +194,9 @@ export async function upsertCitizenProfileInCloud(
     pincode?: string;
     mobile?: string;
     fullName?: string;
+    overwriteExisting?: boolean;
   }
-): Promise<string> {
+): Promise<CitizenProfile> {
   const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
   const citizenId = `CIT-${safeUid}`;
   const profilePath = `citizens/${citizenId}`;
@@ -209,7 +212,10 @@ export async function upsertCitizenProfileInCloud(
       'Verified Citizen'
     ).slice(0, 120);
 
+    let resolvedProfile: CitizenProfile;
+
     if (!existing.exists()) {
+      const registrationDate = new Date().toISOString().slice(0, 10);
       await setDoc(profileRef, {
         citizenId,
         uid: user.uid,
@@ -219,10 +225,25 @@ export async function upsertCitizenProfileInCloud(
         district: defaults.district.slice(0, 80),
         municipality: defaults.municipality.slice(0, 80),
         ward: defaults.ward.slice(0, 60),
-        registrationDate: new Date().toISOString().slice(0, 10),
+        registrationDate,
         isDemoData: false,
       });
-    } else {
+      resolvedProfile = {
+        citizenId,
+        uid: user.uid,
+        fullName,
+        email: user.email || '',
+        mobile: defaults.mobile?.trim() || '',
+        preferredLanguage: defaults.preferredLanguage,
+        pincode: defaults.pincode?.slice(0, 10),
+        district: defaults.district.slice(0, 80),
+        municipality: defaults.municipality.slice(0, 80),
+        ward: defaults.ward.slice(0, 60),
+        registrationDate,
+        isDemoData: false,
+      };
+    } else if (defaults.overwriteExisting) {
+      const existingData = existing.data() as Record<string, unknown>;
       await updateDoc(profileRef, {
         fullName,
         preferredLanguage: defaults.preferredLanguage,
@@ -231,6 +252,36 @@ export async function upsertCitizenProfileInCloud(
         municipality: defaults.municipality.slice(0, 80),
         ward: defaults.ward.slice(0, 60),
       });
+      resolvedProfile = {
+        citizenId,
+        uid: user.uid,
+        fullName,
+        email: user.email || '',
+        mobile: defaults.mobile?.trim() || '',
+        preferredLanguage: defaults.preferredLanguage,
+        pincode: defaults.pincode?.slice(0, 10),
+        district: defaults.district.slice(0, 80),
+        municipality: defaults.municipality.slice(0, 80),
+        ward: defaults.ward.slice(0, 60),
+        registrationDate: String(existingData.registrationDate ?? new Date().toISOString().slice(0, 10)),
+        isDemoData: false,
+      };
+    } else {
+      const existingData = existing.data() as Record<string, unknown>;
+      resolvedProfile = {
+        citizenId,
+        uid: user.uid,
+        fullName: String(existingData.fullName ?? fullName),
+        email: user.email || '',
+        mobile: defaults.mobile?.trim() || '',
+        preferredLanguage: (existingData.preferredLanguage as CitizenProfile['preferredLanguage']) ?? 'en',
+        pincode: typeof existingData.pincode === 'string' ? existingData.pincode : defaults.pincode,
+        district: String(existingData.district ?? defaults.district),
+        municipality: String(existingData.municipality ?? defaults.municipality),
+        ward: String(existingData.ward ?? defaults.ward),
+        registrationDate: String(existingData.registrationDate ?? new Date().toISOString().slice(0, 10)),
+        isDemoData: false,
+      };
     }
 
     const privateRef = doc(db, 'citizens', citizenId, 'private', 'contact');
@@ -244,13 +295,22 @@ export async function upsertCitizenProfileInCloud(
     }
     if (!existingPrivate.exists()) {
       await setDoc(privateRef, privatePayload);
-    } else if (defaults.mobile && defaults.mobile.trim()) {
-      await updateDoc(privateRef, {
-        email: (user.email || '').slice(0, 160),
-        mobile: defaults.mobile.trim().slice(0, 32),
-      });
+    } else {
+      const privData = existingPrivate.data() as Record<string, unknown>;
+      if (typeof privData.mobile === 'string' && !resolvedProfile.mobile) {
+        resolvedProfile.mobile = privData.mobile;
+      }
+      if (typeof privData.email === 'string' && privData.email) {
+        resolvedProfile.email = privData.email;
+      }
+      if (defaults.overwriteExisting && defaults.mobile && defaults.mobile.trim()) {
+        await updateDoc(privateRef, {
+          email: (user.email || '').slice(0, 160),
+          mobile: defaults.mobile.trim().slice(0, 32),
+        });
+      }
     }
-    return citizenId;
+    return resolvedProfile;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${profilePath} | ${privatePath}`);
   }
@@ -519,12 +579,25 @@ export async function persistOfficerToCloud(officer: OfficerProfile): Promise<vo
   }
 }
 
+function toIsoTimestamp(value: unknown, fallback?: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value;
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (fallback !== undefined) return toIsoTimestamp(fallback);
+  return new Date().toISOString();
+}
+
 function mapCloudComplaintDoc(data: Record<string, unknown>): Complaint {
   return {
     ...data,
-    submittedAt:
-      typeof data.submittedAt === 'string' ? data.submittedAt : new Date().toISOString(),
-    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+    submittedAt: toIsoTimestamp(data.submittedAt, data.createdAt),
+    updatedAt: toIsoTimestamp(data.updatedAt, data.createdAt),
     publicHealthSafetyRisk: Boolean(data.publicHealthSafetyRisk),
     requiresImmediateSafetyReview: Boolean(data.requiresImmediateSafetyReview),
     followUpCount: Number(data.followUpCount ?? 0),
@@ -563,11 +636,24 @@ export async function updateOfficerApplicationStatusInCloud(
   }
 }
 
+const PUBLIC_COMPLAINT_STATUSES = [
+  'Submitted',
+  'Accepted',
+  'Assigned',
+  'In Progress',
+  'On Hold',
+  'Resolved',
+  'Closed',
+  'Reopened',
+];
+
 /**
  * Real-time bounded Firestore listener for authenticated users (respecting RBAC & quota limits).
+ * Citizens receive public non-PII community complaints so residents in the same village/area
+ * can track local works and view works under supervising officers.
  */
 export function subscribeToCloudComplaints(
-  uid: string,
+  _uid: string,
   verifiedRole: VerifiedAuthRole,
   onData: (complaints: Complaint[]) => void,
   onError: (msg: string) => void
@@ -575,8 +661,8 @@ export function subscribeToCloudComplaints(
   const path = 'complaints';
   const q =
     verifiedRole === 'admin' || verifiedRole === 'officer'
-      ? query(collection(db, path), limit(50))
-      : query(collection(db, path), where('ownerUid', '==', uid), limit(50));
+      ? query(collection(db, path), limit(80))
+      : query(collection(db, path), where('status', 'in', PUBLIC_COMPLAINT_STATUSES), limit(80));
 
   return onSnapshot(
     q,
@@ -638,18 +724,22 @@ export function subscribeToCloudOfficers(
 }
 
 /**
- * Real-time listener for escalations scoped strictly by verified role.
+ * Real-time listener for escalations (public non-PII accountability transparency for citizens & officers).
  */
 export function subscribeToCloudEscalations(
-  uid: string,
+  _uid: string,
   verifiedRole: VerifiedAuthRole,
   onData: (escalations: EscalationRecord[]) => void,
   onError: (msg: string) => void
 ): Unsubscribe {
   const q =
     verifiedRole === 'admin' || verifiedRole === 'officer'
-      ? query(collection(db, 'escalations'), limit(50))
-      : query(collection(db, 'escalations'), where('ownerUid', '==', uid), limit(50));
+      ? query(collection(db, 'escalations'), limit(80))
+      : query(
+          collection(db, 'escalations'),
+          where('status', 'in', ['Pending', 'Acknowledged', 'Resolved']),
+          limit(80)
+        );
 
   return onSnapshot(
     q,
@@ -658,8 +748,7 @@ export function subscribeToCloudEscalations(
         const data = d.data() as Record<string, unknown>;
         return {
           ...data,
-          createdAt:
-            typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+          createdAt: toIsoTimestamp(data.createdAt),
           receivingOfficerDesignation: String(data.receivingOfficerDesignation ?? 'Senior Officer'),
         } as EscalationRecord;
       });

@@ -50,11 +50,17 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
   const {
     language,
     viewerRole,
+    activeCitizen,
     escalations,
     citizenRequestEscalation,
     submitCitizenFeedback,
     reopenComplaint,
   } = useCivicStore();
+
+  const isComplaintOwner =
+    viewerRole === 'citizen' &&
+    (complaint.citizenId === activeCitizen.citizenId ||
+      (Boolean(activeCitizen.uid) && complaint.ownerUid === activeCitizen.uid));
 
   const [showEscalateForm, setShowEscalateForm] = useState(false);
   const [escalationReason, setEscalationReason] = useState('');
@@ -133,7 +139,7 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
             <Printer className="w-4 h-4" aria-hidden="true" />
             Print Official Receipt
           </button>
-          {complaint.status !== 'Resolved' && complaint.status !== 'Closed' && (
+          {isComplaintOwner && complaint.status !== 'Resolved' && complaint.status !== 'Closed' && (
             <button
               type="button"
               onClick={() => setShowEscalateForm((v) => !v)}
@@ -143,7 +149,7 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
               {t(language, 'requestEscalation')}
             </button>
           )}
-          {complaint.status === 'Resolved' && (
+          {isComplaintOwner && complaint.status === 'Resolved' && (
             <button
               type="button"
               onClick={() => setShowReopenForm((v) => !v)}
@@ -596,7 +602,7 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
                 Recorded on {formatCivicDate(complaint.citizenFeedback.submittedAt, true)}
               </p>
             </div>
-          ) : viewerRole === 'citizen' ? (
+          ) : isComplaintOwner ? (
             <form onSubmit={handleConfirmResolution} className="space-y-4 max-w-2xl">
               <div>
                 <label htmlFor="feedback-rating" className="block text-xs font-medium text-slate-700 mb-1">

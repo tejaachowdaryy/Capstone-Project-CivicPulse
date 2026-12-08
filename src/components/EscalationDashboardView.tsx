@@ -39,21 +39,20 @@ export const EscalationDashboardView: React.FC<Props> = ({ onSelectComplaint }) 
     <div className="space-y-6">
       {/* Page Heading & Escalation Hierarchy Overview */}
       <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
-              Escalation Management Dashboard
-            </h1>
-            <p className="text-sm text-slate-600 mt-1">
-              Multi-level oversight hierarchy: Ward / Village Officer → Municipal / Mandal Officer →
-              District Officer → State-Level Authority (future integration).
-            </p>
-          </div>
-          <span className="text-xs font-mono text-slate-500">DEMO DATA METRICS</span>
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+            {viewerRole === 'citizen'
+              ? 'Public Escalation Tracker'
+              : 'Escalation Management Dashboard'}
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Escalation path: Village / Ward Officer (L1) → Municipal / Mandal Officer (L2) →
+            District Officer (L3) → State Oversight (L4).
+          </p>
         </div>
 
-        {/* 6 Primary KPI Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-6 pt-4 border-t border-slate-200">
+        {/* 4 Core KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 pt-4 border-t border-slate-200">
           <div className="flex flex-col justify-between">
             <p className="text-xs text-slate-500">Total Escalated</p>
             <p className="text-2xl font-mono font-semibold text-slate-900 tabular-nums mt-1.5">
@@ -61,7 +60,7 @@ export const EscalationDashboardView: React.FC<Props> = ({ onSelectComplaint }) 
             </p>
           </div>
           <div className="flex flex-col justify-between">
-            <p className="text-xs text-slate-500">Pending Escalations</p>
+            <p className="text-xs text-slate-500">Pending Review</p>
             <p className="text-2xl font-mono font-semibold text-amber-700 tabular-nums mt-1.5">
               {metrics.pendingEscalations}
             </p>
@@ -70,18 +69,6 @@ export const EscalationDashboardView: React.FC<Props> = ({ onSelectComplaint }) 
             <p className="text-xs text-slate-500">Acknowledged</p>
             <p className="text-2xl font-mono font-semibold text-emerald-700 tabular-nums mt-1.5">
               {metrics.acknowledgedEscalations}
-            </p>
-          </div>
-          <div className="flex flex-col justify-between">
-            <p className="text-xs text-slate-500">Escalated & Unresolved</p>
-            <p className="text-2xl font-mono font-semibold text-slate-900 tabular-nums mt-1.5">
-              {metrics.escalatedUnresolvedComplaints}
-            </p>
-          </div>
-          <div className="flex flex-col justify-between">
-            <p className="text-xs text-slate-500">Avg. Ack. Time</p>
-            <p className="text-2xl font-mono font-semibold text-blue-800 tabular-nums mt-1.5">
-              {metrics.averageAckHours !== null ? `${metrics.averageAckHours}h` : '—'}
             </p>
           </div>
           <div className="flex flex-col justify-between">
@@ -156,7 +143,9 @@ export const EscalationDashboardView: React.FC<Props> = ({ onSelectComplaint }) 
           <div>
             <h2 className="text-base font-semibold text-slate-900">Escalation Action Log</h2>
             <p className="text-xs text-slate-500">
-              Senior officers (Municipal, District, Admin) can acknowledge and assume ownership.
+              {canAcknowledge
+                ? 'Senior officers (L2 Municipal, L3 District, L4 Admin) can acknowledge and assume ownership.'
+                : 'Live accountability record showing escalated complaints and responsible senior officers.'}
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
@@ -239,46 +228,37 @@ export const EscalationDashboardView: React.FC<Props> = ({ onSelectComplaint }) 
                   </button>
                 </div>
 
-                {esc.status === 'Pending' && (
+                {esc.status === 'Pending' && canAcknowledge && (
                   <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-3">
-                    {canAcknowledge ? (
-                      <>
-                        <label htmlFor={`ack-note-${esc.escalationId}`} className="sr-only">
-                          Acknowledgement action note
-                        </label>
-                        <input
-                          id={`ack-note-${esc.escalationId}`}
-                          type="text"
-                          value={ackNotes[esc.escalationId] ?? ''}
-                          onChange={(e) =>
-                            setAckNotes((prev) => ({
-                              ...prev,
-                              [esc.escalationId]: e.target.value,
-                            }))
-                          }
-                          placeholder="Action note (e.g., Dispatched reserve crew and approved equipment transfer)"
-                          className="flex-1 min-w-[240px] px-3 py-1.5 text-xs border border-slate-300 rounded-md"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            acknowledgeEscalation(
-                              esc.escalationId,
-                              ackNotes[esc.escalationId] ?? ''
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 whitespace-nowrap"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          Acknowledge & Take Ownership
-                        </button>
-                      </>
-                    ) : (
-                      <p className="text-xs text-slate-500">
-                        Switch to Municipal Officer, District Officer, or Administrator role to
-                        acknowledge and take ownership of this escalation.
-                      </p>
-                    )}
+                    <label htmlFor={`ack-note-${esc.escalationId}`} className="sr-only">
+                      Acknowledgement action note
+                    </label>
+                    <input
+                      id={`ack-note-${esc.escalationId}`}
+                      type="text"
+                      value={ackNotes[esc.escalationId] ?? ''}
+                      onChange={(e) =>
+                        setAckNotes((prev) => ({
+                          ...prev,
+                          [esc.escalationId]: e.target.value,
+                        }))
+                      }
+                      placeholder="Action note (e.g., Dispatched reserve crew and approved equipment transfer)"
+                      className="flex-1 min-w-[240px] px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        acknowledgeEscalation(
+                          esc.escalationId,
+                          ackNotes[esc.escalationId] ?? ''
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Acknowledge &amp; Take Ownership
+                    </button>
                   </div>
                 )}
               </li>
