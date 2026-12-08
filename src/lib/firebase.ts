@@ -5,6 +5,9 @@ import {
   signInWithPopup,
   signOut,
   onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -29,6 +32,7 @@ import type {
   Complaint,
   EscalationRecord,
   OfficerProfile,
+  OfficerRegistrationRequest,
   ReadinessChecklistItem,
   SystemConfig,
   VerifiedAuthRole,
@@ -129,6 +133,26 @@ export async function signInWithGoogle(): Promise<User> {
   return result.user;
 }
 
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+  fullName: string
+): Promise<User> {
+  const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  if (fullName.trim()) {
+    await updateProfile(result.user, { displayName: fullName.trim().slice(0, 120) });
+  }
+  return result.user;
+}
+
+export async function signInWithEmailCredentials(
+  email: string,
+  password: string
+): Promise<User> {
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return result.user;
+}
+
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }
@@ -164,7 +188,11 @@ export async function resolveVerifiedRole(user: User): Promise<VerifiedAuthRole>
  */
 export async function upsertCitizenProfileInCloud(
   user: User,
-  defaults: Pick<CitizenProfile, 'district' | 'municipality' | 'ward' | 'preferredLanguage'>
+  defaults: Pick<CitizenProfile, 'district' | 'municipality' | 'ward' | 'preferredLanguage'> & {
+    pincode?: string;
+    mobile?: string;
+    fullName?: string;
+  }
 ): Promise<string> {
   const safeUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
   const citizenId = `CIT-${safeUid}`;
@@ -174,7 +202,12 @@ export async function upsertCitizenProfileInCloud(
   try {
     const profileRef = doc(db, 'citizens', citizenId);
     const existing = await getDoc(profileRef);
-    const fullName = (user.displayName || user.email?.split('@')[0] || 'Verified Citizen').slice(0, 120);
+    const fullName = (
+      defaults.fullName ||
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'Verified Citizen'
+    ).slice(0, 120);
 
     if (!existing.exists()) {
       await setDoc(profileRef, {
@@ -182,6 +215,7 @@ export async function upsertCitizenProfileInCloud(
         uid: user.uid,
         fullName,
         preferredLanguage: defaults.preferredLanguage,
+        ...(defaults.pincode ? { pincode: defaults.pincode.slice(0, 10) } : {}),
         district: defaults.district.slice(0, 80),
         municipality: defaults.municipality.slice(0, 80),
         ward: defaults.ward.slice(0, 60),
@@ -192,20 +226,64 @@ export async function upsertCitizenProfileInCloud(
       await updateDoc(profileRef, {
         fullName,
         preferredLanguage: defaults.preferredLanguage,
+        ...(defaults.pincode ? { pincode: defaults.pincode.slice(0, 10) } : {}),
+        district: defaults.district.slice(0, 80),
+        municipality: defaults.municipality.slice(0, 80),
+        ward: defaults.ward.slice(0, 60),
       });
     }
 
     const privateRef = doc(db, 'citizens', citizenId, 'private', 'contact');
     const existingPrivate = await getDoc(privateRef);
+    const privatePayload: Record<string, unknown> = {
+      ownerUid: user.uid,
+      email: (user.email || '').slice(0, 160),
+    };
+    if (defaults.mobile && defaults.mobile.trim()) {
+      privatePayload.mobile = defaults.mobile.trim().slice(0, 32);
+    }
     if (!existingPrivate.exists()) {
-      await setDoc(privateRef, {
-        ownerUid: user.uid,
+      await setDoc(privateRef, privatePayload);
+    } else if (defaults.mobile && defaults.mobile.trim()) {
+      await updateDoc(privateRef, {
         email: (user.email || '').slice(0, 160),
+        mobile: defaults.mobile.trim().slice(0, 32),
       });
     }
     return citizenId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${profilePath} | ${privatePath}`);
+  }
+}
+
+export async function submitOfficerApplicationToCloud(
+  application: OfficerRegistrationRequest
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const path = `officerApplications/${application.applicationId}`;
+  try {
+    await setDoc(doc(db, 'officerApplications', application.applicationId), {
+      applicationId: application.applicationId,
+      uid: user.uid,
+      fullName: application.fullName.slice(0, 120),
+      employeeId: application.employeeId.slice(0, 64),
+      designation: application.designation.slice(0, 80),
+      department: application.department,
+      adminLevel: application.adminLevel,
+      pincode: application.pincode.slice(0, 10),
+      district: application.district.slice(0, 80),
+      municipality: application.municipality.slice(0, 80),
+      ward: (application.ward ?? '').slice(0, 60),
+      email: application.email.slice(0, 160),
+      mobile: application.mobile.slice(0, 32),
+      officePhone: application.officePhone.slice(0, 32),
+      status: 'Pending Verification',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
@@ -227,6 +305,7 @@ export async function createComplaintInCloud(complaint: Complaint): Promise<void
       priorityScore: complaint.priorityScore,
       priorityExplanation: complaint.priorityExplanation.slice(0, 600),
       department: complaint.department,
+      ...(complaint.pincode ? { pincode: complaint.pincode.slice(0, 10) } : {}),
       district: complaint.district.slice(0, 80),
       municipality: complaint.municipality.slice(0, 80),
       ward: complaint.ward.slice(0, 60),
@@ -428,6 +507,7 @@ export async function persistOfficerToCloud(officer: OfficerProfile): Promise<vo
       designation: officer.designation.slice(0, 80),
       department: officer.department,
       adminLevel: officer.adminLevel,
+      ...(officer.pincode ? { pincode: officer.pincode.slice(0, 10) } : {}),
       district: officer.district.slice(0, 80),
       municipality: officer.municipality.slice(0, 80),
       ward: (officer.ward ?? '').slice(0, 60),

@@ -1,4 +1,5 @@
 import type {
+  AuthorityRoutingMatch,
   CitizenProfile,
   Complaint,
   ComplaintCategory,
@@ -22,37 +23,182 @@ export function routeDepartmentForCategory(category: ComplaintCategory): Departm
   }
 }
 
+function norm(val?: string): string {
+  return (val || '').trim().toLowerCase();
+}
+
+export function routeAuthorityByLocation(params: {
+  department: Department;
+  pincode?: string;
+  district?: string;
+  municipality: string;
+  ward: string;
+  officers: OfficerProfile[];
+}): AuthorityRoutingMatch {
+  const active = params.officers.filter((o) => o.active);
+  const pin = norm(params.pincode);
+  const dist = norm(params.district);
+  const muni = norm(params.municipality);
+  const ward = norm(params.ward);
+
+  const findEscalationChain = () => {
+    const wardOff =
+      active.find(
+        (o) =>
+          o.adminLevel === 'ward' &&
+          ((pin && norm(o.pincode) === pin) ||
+            (norm(o.municipality) === muni && norm(o.ward) === ward))
+      ) ?? null;
+    const muniOff =
+      active.find(
+        (o) =>
+          o.adminLevel === 'municipal' &&
+          (norm(o.municipality) === muni || (dist && norm(o.district) === dist))
+      ) ?? null;
+    const distOff =
+      active.find((o) => o.adminLevel === 'district' && (!dist || norm(o.district) === dist)) ??
+      active.find((o) => o.adminLevel === 'district') ??
+      null;
+    return { ward: wardOff, municipal: muniOff, district: distOff };
+  };
+
+  const escalationChain = findEscalationChain();
+
+  // 1. Exact PIN + Ward/Village + Department
+  if (pin) {
+    const exactPinWardDept = active.find(
+      (o) =>
+        o.department === params.department &&
+        norm(o.pincode) === pin &&
+        (norm(o.ward) === ward || !o.ward)
+    );
+    if (exactPinWardDept) {
+      return {
+        officer: exactPinWardDept,
+        matchScope: 'Exact PIN & Ward/Village Match',
+        department: params.department,
+        escalationChain,
+      };
+    }
+  }
+
+  // 2. Exact Ward/Village + Municipality + Department
+  const wardDept = active.find(
+    (o) =>
+      o.department === params.department &&
+      norm(o.municipality) === muni &&
+      norm(o.ward) === ward &&
+      o.adminLevel === 'ward'
+  );
+  if (wardDept) {
+    return {
+      officer: wardDept,
+      matchScope: 'Exact Ward/Village & Department Match',
+      department: params.department,
+      escalationChain,
+    };
+  }
+
+  // 3. Exact PIN Code Match (any department or general ward officer at that PIN)
+  if (pin) {
+    const pinDept = active.find(
+      (o) => o.department === params.department && norm(o.pincode) === pin
+    );
+    if (pinDept) {
+      return {
+        officer: pinDept,
+        matchScope: 'PIN Code Jurisdiction Match',
+        department: params.department,
+        escalationChain,
+      };
+    }
+    const pinGeneral = active.find((o) => norm(o.pincode) === pin);
+    if (pinGeneral) {
+      return {
+        officer: pinGeneral,
+        matchScope: 'PIN Code Jurisdiction Match',
+        department: params.department,
+        escalationChain,
+      };
+    }
+  }
+
+  // 4. Same Mandal / Municipality + Department (or Mandal General Authority)
+  const muniDept = active.find(
+    (o) => o.department === params.department && norm(o.municipality) === muni
+  );
+  if (muniDept) {
+    return {
+      officer: muniDept,
+      matchScope: 'Mandal / Municipal Authority Match',
+      department: params.department,
+      escalationChain,
+    };
+  }
+  const muniGeneral = active.find(
+    (o) => norm(o.municipality) === muni && (o.adminLevel === 'ward' || o.adminLevel === 'municipal')
+  );
+  if (muniGeneral) {
+    return {
+      officer: muniGeneral,
+      matchScope: 'Mandal / Municipal Authority Match',
+      department: params.department,
+      escalationChain,
+    };
+  }
+
+  // 5. Same District + Department or District Grievance Officer
+  if (dist) {
+    const distDept = active.find(
+      (o) => o.department === params.department && norm(o.district) === dist
+    );
+    if (distDept) {
+      return {
+        officer: distDept,
+        matchScope: 'District Authority Match',
+        department: params.department,
+        escalationChain,
+      };
+    }
+    const distOfficer = active.find(
+      (o) => norm(o.district) === dist && o.adminLevel === 'district'
+    );
+    if (distOfficer) {
+      return {
+        officer: distOfficer,
+        matchScope: 'District Authority Match',
+        department: params.department,
+        escalationChain,
+      };
+    }
+  }
+
+  // 6. Department Queue Fallback
+  const deptAny = active.find((o) => o.department === params.department) ?? null;
+  return {
+    officer: deptAny,
+    matchScope: deptAny ? 'Department Queue Fallback' : 'Unassigned — Admin Queue',
+    department: params.department,
+    escalationChain,
+  };
+}
+
 export function autoAssignInitialOfficer(
   department: Department,
   ward: string,
   municipality: string,
-  officers: OfficerProfile[]
+  officers: OfficerProfile[],
+  pincode?: string,
+  district?: string
 ): OfficerProfile | null {
-  const active = officers.filter((o) => o.active);
-  // 1. Exact ward + department match
-  const wardDept = active.find(
-    (o) =>
-      o.department === department &&
-      o.municipality === municipality &&
-      o.ward === ward &&
-      o.adminLevel === 'ward'
-  );
-  if (wardDept) return wardDept;
-
-  // 2. Same municipality + department
-  const muniDept = active.find(
-    (o) => o.department === department && o.municipality === municipality
-  );
-  if (muniDept) return muniDept;
-
-  // 3. Same ward officer (general)
-  const wardGeneral = active.find(
-    (o) => o.adminLevel === 'ward' && o.municipality === municipality && o.ward === ward
-  );
-  if (wardGeneral) return wardGeneral;
-
-  // 4. Any active officer in same department
-  return active.find((o) => o.department === department) ?? null;
+  return routeAuthorityByLocation({
+    department,
+    pincode,
+    district,
+    municipality,
+    ward,
+    officers,
+  }).officer;
 }
 
 export function computePriorityScore(params: {

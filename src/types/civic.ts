@@ -51,6 +51,7 @@ export interface CitizenProfile {
   email: string;
   mobile?: string;
   preferredLanguage: Language;
+  pincode?: string;
   district: string;
   municipality: string;
   ward: string;
@@ -66,6 +67,7 @@ export interface OfficerProfile {
   designation: string;
   department: Department;
   adminLevel: AdminLevel;
+  pincode?: string;
   district: string;
   municipality: string;
   ward?: string;
@@ -76,6 +78,47 @@ export interface OfficerProfile {
   };
   active: boolean;
   isDemoData: boolean;
+}
+
+export type OfficerVerificationStatus = 'Pending Verification' | 'Approved' | 'Rejected';
+
+export interface OfficerRegistrationRequest {
+  applicationId: string;
+  uid: string;
+  fullName: string;
+  employeeId: string;
+  designation: string;
+  department: Department;
+  adminLevel: AdminLevel;
+  pincode: string;
+  district: string;
+  municipality: string;
+  ward?: string;
+  email: string;
+  mobile: string;
+  officePhone: string;
+  status: OfficerVerificationStatus;
+  submittedAt: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+}
+
+export interface AuthorityRoutingMatch {
+  officer: OfficerProfile | null;
+  matchScope:
+    | 'Exact PIN & Ward/Village Match'
+    | 'Exact Ward/Village & Department Match'
+    | 'PIN Code Jurisdiction Match'
+    | 'Mandal / Municipal Authority Match'
+    | 'District Authority Match'
+    | 'Department Queue Fallback'
+    | 'Unassigned — Admin Queue';
+  department: Department;
+  escalationChain: {
+    ward?: OfficerProfile | null;
+    municipal?: OfficerProfile | null;
+    district?: OfficerProfile | null;
+  };
 }
 
 export interface TimelineEvent {
@@ -155,6 +198,7 @@ export interface Complaint {
   priorityScore: number;
   priorityExplanation: string;
   department: Department;
+  pincode?: string;
   district: string;
   municipality: string;
   ward: string;

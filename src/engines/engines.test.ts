@@ -17,8 +17,19 @@ import {
   detectEarlyWarningSurges,
   getRedactedCitizenContact,
   getRedactedOfficerContact,
+  routeAuthorityByLocation,
   routeDepartmentForCategory,
 } from './priorityAndSurgeEngine';
+import { DEMO_OFFICERS } from '../data/demoSeed';
+import {
+  buildPincodeResultFromRemote,
+  getDistrictNames,
+  getMandalsForDistrict,
+  getPincodeForLocation,
+  getVillagesForMandal,
+  isValidIndianPincode,
+  lookupLocalPincode,
+} from '../data/jurisdictionDirectory';
 import type {
   CitizenProfile,
   Complaint,
@@ -29,11 +40,19 @@ import type {
 import {
   buildComplaintsCsv,
   DEFAULT_READINESS_CHECKLIST,
+  deriveTitleFromTranscript,
   escapeCsvCell,
   FIRESTORE_SCHEMA_INVENTORY,
+  formatRecordingDuration,
+  normalizeAudioMimeType,
   sanitizePhotoUrlsForFirestore,
+  validateAudioInputFile,
   validateEvidenceImageFile,
 } from '../utils/exportAndSecurity';
+import {
+  getSpeechRecognitionLang,
+  mergeSpokenTranscript,
+} from '../utils/voiceAccessibility';
 
 const baseConfig: SystemConfig = {
   configId: 'default',
@@ -484,7 +503,130 @@ test('Production security helpers neutralize CSV formulas, validate uploads, and
   assert.equal(sanitized.length, 2);
   assert.ok(sanitized.every((u) => !u.startsWith('data:') && !u.startsWith('javascript:')));
 
-  // Readiness checklist and 9-collection schema inventory integrity
-  assert.equal(FIRESTORE_SCHEMA_INVENTORY.length, 9);
+  // Readiness checklist and 10-collection schema inventory integrity
+  assert.equal(FIRESTORE_SCHEMA_INVENTORY.length, 10);
   assert.ok(DEFAULT_READINESS_CHECKLIST.length >= 10);
+});
+
+test('Audio-to-text validation normalizes codec MIME types, enforces limits, and derives clean titles', () => {
+  assert.equal(normalizeAudioMimeType('audio/webm;codecs=opus'), 'audio/webm');
+  assert.equal(normalizeAudioMimeType('audio/x-wav'), 'audio/wav');
+  assert.equal(normalizeAudioMimeType('audio/x-m4a'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType('', 'grievance_note.mp3'), 'audio/mpeg');
+  assert.equal(normalizeAudioMimeType('application/javascript', 'evil.js'), null);
+
+  assert.equal(
+    validateAudioInputFile({ type: 'audio/webm;codecs=opus', size: 120_000 }).valid,
+    true
+  );
+  assert.equal(
+    validateAudioInputFile({ type: 'audio/mpeg', size: 9 * 1024 * 1024 }).valid,
+    false
+  );
+  assert.equal(
+    validateAudioInputFile({ type: 'text/plain', size: 500, name: 'script.txt' }).valid,
+    false
+  );
+
+  assert.equal(formatRecordingDuration(0), '00:00');
+  assert.equal(formatRecordingDuration(75), '01:15');
+
+  const derived = deriveTitleFromTranscript(
+    'Burst drinking water pipe near Ward 14 school since morning. Water is flooding the lane.'
+  );
+  assert.equal(derived, 'Burst drinking water pipe near Ward 14 school since morning');
+});
+
+test('Voice-to-type accessibility helpers merge spoken transcripts cleanly', () => {
+  assert.equal(getSpeechRecognitionLang('en'), 'en-IN');
+  assert.equal(getSpeechRecognitionLang('te'), 'te-IN');
+
+  assert.equal(mergeSpokenTranscript('', '  Water pipe broken  '), 'Water pipe broken');
+  assert.equal(
+    mergeSpokenTranscript('Water pipe broken', 'near Ward 14 school', 'append'),
+    'Water pipe broken near Ward 14 school'
+  );
+  assert.equal(
+    mergeSpokenTranscript('Old text', 'New spoken text', 'replace'),
+    'New spoken text'
+  );
+});
+
+test('PIN code directory, India Post parser, cascading dropdowns, and official authority routing', () => {
+  assert.equal(isValidIndianPincode('520010'), true);
+  assert.equal(isValidIndianPincode('012345'), false);
+  assert.equal(isValidIndianPincode('52001'), false);
+
+  const local520010 = lookupLocalPincode('520010');
+  assert.ok(local520010 !== null);
+  assert.equal(local520010.district, 'NTR District');
+  assert.equal(local520010.defaultMandal, 'Vijayawada Central');
+  assert.equal(local520010.defaultVillage, 'Ward 14');
+
+  const districts = getDistrictNames();
+  assert.ok(districts.includes('NTR District'));
+  assert.ok(districts.includes('Guntur District'));
+
+  const mandals = getMandalsForDistrict('NTR District');
+  assert.ok(mandals.includes('Ibrahimpatnam Mandal'));
+
+  const villages = getVillagesForMandal('NTR District', 'Ibrahimpatnam Mandal');
+  assert.ok(villages.some((v) => v.name === 'Ibrahimpatnam Village' && v.pincode === '521456'));
+  assert.equal(
+    getPincodeForLocation('NTR District', 'Ibrahimpatnam Mandal', 'Ibrahimpatnam Village'),
+    '521456'
+  );
+
+  // Remote India Post normalization for any Indian PIN code
+  const remoteParsed = buildPincodeResultFromRemote('533001', [
+    { Name: 'Kakinada H.O', Block: 'Kakinada Urban', District: 'East Godavari', State: 'Andhra Pradesh' },
+    { Name: 'Sarpavaram', Block: 'Kakinada Rural', District: 'East Godavari', State: 'Andhra Pradesh' },
+  ]);
+  assert.ok(remoteParsed !== null);
+  assert.equal(remoteParsed.district, 'East Godavari District');
+  assert.equal(remoteParsed.source, 'india_post');
+  assert.ok(remoteParsed.mandals.includes('Kakinada Urban'));
+
+  // Official DB Authority Routing switches responsible officer dynamically by PIN code & jurisdiction
+  const routeCentral = routeAuthorityByLocation({
+    department: 'Water Supply',
+    pincode: '520010',
+    district: 'NTR District',
+    municipality: 'Vijayawada Central',
+    ward: 'Ward 14',
+    officers: DEMO_OFFICERS,
+  });
+  assert.equal(routeCentral.officer?.fullName, 'Ramesh Babu G.');
+  assert.equal(routeCentral.matchScope, 'Exact PIN & Ward/Village Match');
+  assert.ok(Boolean(routeCentral.escalationChain.municipal || routeCentral.escalationChain.district));
+
+  const routeEast = routeAuthorityByLocation({
+    department: 'Water Supply',
+    pincode: '520007',
+    district: 'NTR District',
+    municipality: 'Vijayawada East',
+    ward: 'Ward 22 (Auto Nagar)',
+    officers: DEMO_OFFICERS,
+  });
+  assert.equal(routeEast.officer?.fullName, 'B. Hymavathi');
+
+  const routeIbrahimpatnam = routeAuthorityByLocation({
+    department: 'Water Supply',
+    pincode: '521456',
+    district: 'NTR District',
+    municipality: 'Ibrahimpatnam Mandal',
+    ward: 'Ibrahimpatnam Village',
+    officers: DEMO_OFFICERS,
+  });
+  assert.equal(routeIbrahimpatnam.officer?.fullName, 'T. Narasimha Rao');
+
+  const routeGuntur = routeAuthorityByLocation({
+    department: 'Roads & Buildings',
+    pincode: '522002',
+    district: 'Guntur District',
+    municipality: 'Guntur Municipal Corporation',
+    ward: 'Ward 12 (Brodipet)',
+    officers: DEMO_OFFICERS,
+  });
+  assert.equal(routeGuntur.officer?.fullName, 'S. Ravi Kiran');
 });

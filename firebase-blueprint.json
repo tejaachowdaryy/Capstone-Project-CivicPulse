@@ -9,6 +9,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "preferredLanguage": { "type": "string", "enum": ["en", "te"] },
+        "pincode": { "type": "string", "maxLength": 10 },
         "district": { "type": "string", "minLength": 2, "maxLength": 80 },
         "municipality": { "type": "string", "minLength": 2, "maxLength": 80 },
         "ward": { "type": "string", "minLength": 1, "maxLength": 60 },
@@ -40,6 +41,7 @@
         "designation": { "type": "string", "minLength": 2, "maxLength": 80 },
         "department": { "type": "string", "enum": ["Roads & Buildings", "Water Supply", "Sanitation", "Solid Waste Management", "General Administration"] },
         "adminLevel": { "type": "string", "enum": ["ward", "municipal", "district", "state"] },
+        "pincode": { "type": "string", "maxLength": 10 },
         "district": { "type": "string", "minLength": 2, "maxLength": 80 },
         "municipality": { "type": "string", "minLength": 2, "maxLength": 80 },
         "ward": { "type": "string", "maxLength": 60 },
@@ -77,6 +79,7 @@
         "priorityScore": { "type": "number" },
         "priorityExplanation": { "type": "string", "maxLength": 600 },
         "department": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 10 },
         "district": { "type": "string", "maxLength": 80 },
         "municipality": { "type": "string", "maxLength": 80 },
         "ward": { "type": "string", "maxLength": 60 },
@@ -160,6 +163,31 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["notificationId", "recipientUid", "title", "message", "read", "createdAt"]
+    },
+    "OfficerApplication": {
+      "title": "OfficerApplication",
+      "description": "Pending government officer credential registration awaiting Administrator verification.",
+      "type": "object",
+      "properties": {
+        "applicationId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "employeeId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "designation": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "department": { "type": "string", "enum": ["Roads & Buildings", "Water Supply", "Sanitation", "Solid Waste Management", "General Administration"] },
+        "adminLevel": { "type": "string", "enum": ["ward", "municipal", "district", "state"] },
+        "pincode": { "type": "string", "maxLength": 10 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "municipality": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ward": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 160 },
+        "mobile": { "type": "string", "maxLength": 32 },
+        "officePhone": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Pending Verification", "Approved", "Rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["applicationId", "uid", "fullName", "employeeId", "designation", "department", "adminLevel", "pincode", "district", "municipality", "email", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -198,6 +226,10 @@
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Targeted in-app notifications scoped to recipientUid."
+    },
+    "/officerApplications/{applicationId}": {
+      "schema": { "$ref": "#/entities/OfficerApplication" },
+      "description": "Officer credential registration queue requiring Admin approval before officer role provisioning."
     }
   }
 }

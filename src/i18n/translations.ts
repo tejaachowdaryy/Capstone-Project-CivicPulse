@@ -40,6 +40,17 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     etrHistoryHeading: 'ETR Change History',
     evidenceHeading: 'Photographic Evidence & Resolution Proof',
     demoDataNotice: 'All sample citizen names, officer names, employee IDs, and baseline estimates are fictional DEMO DATA.',
+    voiceInputHeading: 'Voice-to-Type & Audio Input (Accessibility)',
+    voiceInputSubheading:
+      'Speak directly to type in English or Telugu — designed for hands-free, low-literacy, and PwD access — or upload an audio recording to transcribe.',
+    speakToType: 'Speak to Type',
+    stopListening: 'Stop Listening',
+    recordVoice: 'Record Clip',
+    stopAndTranscribe: 'Stop & Transcribe',
+    uploadAudio: 'Upload Audio',
+    transcribingAudio: 'Transcribing audio to text...',
+    voiceDictateNote: 'Speak to Type',
+    fileByVoice: 'File by Voice',
   },
   te: {
     appTitle: 'సివిక్‌పల్స్',
@@ -80,6 +91,17 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     etrHistoryHeading: 'ETR మార్పుల చరిత్ర',
     evidenceHeading: 'ఫోటో ఆధారాలు & పరిష్కార చిత్రాలు',
     demoDataNotice: 'నమూనా పౌరుల పేర్లు, అధికారుల పేర్లు, ఉద్యోగి ఐడిలు మరియు అంచనాలు అన్నీ కల్పిత DEMO DATA మాత్రమే.',
+    voiceInputHeading: 'వాయిస్ టైపింగ్ & ఆడియో ఇన్‌పుట్ (అందుబాటు సౌకర్యం)',
+    voiceInputSubheading:
+      'టైప్ చేయాల్సిన అవసరం లేకుండా తెలుగు లేదా ఆంగ్లంలో మాట్లాడి నమోదు చేయండి లేదా ఆడియో ఫైల్ అప్‌లోడ్ చేయండి.',
+    speakToType: 'మాట్లాడి టైప్ చేయండి',
+    stopListening: 'వినడం ఆపండి',
+    recordVoice: 'ఆడియో రికార్డ్',
+    stopAndTranscribe: 'ఆపి టెక్స్ట్‌గా మార్చండి',
+    uploadAudio: 'ఆడియో అప్‌లోడ్',
+    transcribingAudio: 'ఆడియోను టెక్స్ట్‌గా మారుస్తోంది...',
+    voiceDictateNote: 'మాట్లాడి టైప్ చేయండి',
+    fileByVoice: 'వాయిస్ ద్వారా ఫిర్యాదు',
   },
 };
 

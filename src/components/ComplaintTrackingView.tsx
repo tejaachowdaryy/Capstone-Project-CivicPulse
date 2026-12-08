@@ -15,6 +15,7 @@ import { formatCivicDate, formatRemainingTime } from '../engines/etrEngine';
 import { getAdminLevelLabel } from '../engines/escalationEngine';
 import { t } from '../i18n/translations';
 import { EvidenceImage } from './EvidenceImage';
+import { VoiceAudioInput } from './VoiceAudioInput';
 
 interface Props {
   complaint: Complaint;
@@ -184,6 +185,16 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
               placeholder="Explain why this complaint requires higher-level intervention (e.g., unattended beyond target, safety risk worsening)..."
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
+            <div className="mt-2">
+              <VoiceAudioInput
+                language={language}
+                variant="compact"
+                compactLabel="Dictate Escalation Reason"
+                onTranscriptReady={(text) =>
+                  setEscalationReason((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text))
+                }
+              />
+            </div>
             {escalationError && <p className="text-xs text-red-700 mt-1">{escalationError}</p>}
           </div>
           <div className="flex items-center gap-3">
@@ -223,6 +234,16 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
               placeholder="Describe what remains incomplete..."
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
+            <div className="mt-2">
+              <VoiceAudioInput
+                language={language}
+                variant="compact"
+                compactLabel="Dictate Reopen Reason"
+                onTranscriptReady={(text) =>
+                  setReopenReason((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text))
+                }
+              />
+            </div>
           </div>
           <div className="flex items-center gap-3">
             <button
@@ -603,6 +624,16 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
                   placeholder="Share confirmation of work quality or remaining concerns..."
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
+                <div className="mt-2">
+                  <VoiceAudioInput
+                    language={language}
+                    variant="compact"
+                    compactLabel="Dictate Feedback"
+                    onTranscriptReady={(text) =>
+                      setFeedbackComment((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text))
+                    }
+                  />
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <button

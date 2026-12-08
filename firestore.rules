@@ -53,11 +53,12 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidCitizenProfile(data) {
       return data.keys().hasAll(['citizenId', 'uid', 'fullName', 'preferredLanguage', 'district', 'municipality', 'ward', 'registrationDate']) &&
-        data.keys().hasOnly(['citizenId', 'uid', 'fullName', 'preferredLanguage', 'district', 'municipality', 'ward', 'registrationDate', 'isDemoData']) &&
+        data.keys().hasOnly(['citizenId', 'uid', 'fullName', 'preferredLanguage', 'pincode', 'district', 'municipality', 'ward', 'registrationDate', 'isDemoData']) &&
         isValidId(data.citizenId) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
         data.preferredLanguage in ['en', 'te'] &&
+        (!('pincode' in data) || (data.pincode is string && data.pincode.size() <= 10)) &&
         data.district is string && data.district.size() >= 2 && data.district.size() <= 80 &&
         data.municipality is string && data.municipality.size() >= 2 && data.municipality.size() <= 80 &&
         data.ward is string && data.ward.size() >= 1 && data.ward.size() <= 60 &&
@@ -76,7 +77,7 @@ service cloud.firestore {
 
     function isValidOfficerProfile(data) {
       return data.keys().hasAll(['officerId', 'employeeId', 'uid', 'fullName', 'designation', 'department', 'adminLevel', 'district', 'municipality', 'active']) &&
-        data.keys().hasOnly(['officerId', 'employeeId', 'uid', 'fullName', 'designation', 'department', 'adminLevel', 'district', 'municipality', 'ward', 'active', 'isDemoData']) &&
+        data.keys().hasOnly(['officerId', 'employeeId', 'uid', 'fullName', 'designation', 'department', 'adminLevel', 'pincode', 'district', 'municipality', 'ward', 'active', 'isDemoData']) &&
         isValidId(data.officerId) &&
         data.employeeId is string && data.employeeId.size() >= 3 && data.employeeId.size() <= 64 &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
@@ -84,11 +85,34 @@ service cloud.firestore {
         data.designation is string && data.designation.size() >= 2 && data.designation.size() <= 80 &&
         data.department in ['Roads & Buildings', 'Water Supply', 'Sanitation', 'Solid Waste Management', 'General Administration'] &&
         data.adminLevel in ['ward', 'municipal', 'district', 'state'] &&
+        (!('pincode' in data) || (data.pincode is string && data.pincode.size() <= 10)) &&
         data.district is string && data.district.size() >= 2 && data.district.size() <= 80 &&
         data.municipality is string && data.municipality.size() >= 2 && data.municipality.size() <= 80 &&
         (!('ward' in data) || (data.ward is string && data.ward.size() <= 60)) &&
         data.active is bool &&
         (!('isDemoData' in data) || data.isDemoData is bool);
+    }
+
+    function isValidOfficerApplication(data) {
+      return data.keys().hasAll(['applicationId', 'uid', 'fullName', 'employeeId', 'designation', 'department', 'adminLevel', 'pincode', 'district', 'municipality', 'email', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['applicationId', 'uid', 'fullName', 'employeeId', 'designation', 'department', 'adminLevel', 'pincode', 'district', 'municipality', 'ward', 'email', 'mobile', 'officePhone', 'status', 'reviewedByName', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.applicationId) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.employeeId is string && data.employeeId.size() >= 3 && data.employeeId.size() <= 64 &&
+        data.designation is string && data.designation.size() >= 2 && data.designation.size() <= 80 &&
+        data.department in ['Roads & Buildings', 'Water Supply', 'Sanitation', 'Solid Waste Management', 'General Administration'] &&
+        data.adminLevel in ['ward', 'municipal', 'district', 'state'] &&
+        data.pincode is string && data.pincode.size() >= 6 && data.pincode.size() <= 10 &&
+        data.district is string && data.district.size() >= 2 && data.district.size() <= 80 &&
+        data.municipality is string && data.municipality.size() >= 2 && data.municipality.size() <= 80 &&
+        (!('ward' in data) || (data.ward is string && data.ward.size() <= 60)) &&
+        data.email is string && data.email.size() >= 4 && data.email.size() <= 160 &&
+        (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 32)) &&
+        (!('officePhone' in data) || (data.officePhone is string && data.officePhone.size() <= 32)) &&
+        data.status in ['Pending Verification', 'Approved', 'Rejected'] &&
+        (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40));
     }
 
     function isValidComplaint(data) {
@@ -104,7 +128,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'complaintId', 'ownerUid', 'citizenId', 'citizenName', 'title', 'description',
           'language', 'category', 'severity', 'priorityScore', 'priorityExplanation',
-          'department', 'district', 'municipality', 'ward', 'locality',
+          'department', 'pincode', 'district', 'municipality', 'ward', 'locality',
           'assignedOfficerId', 'assignedOfficerName', 'assignedOfficerDesignation', 'fieldStaffName',
           'status', 'escalationLevel', 'isEscalated', 'delayStatus',
           'etrDate', 'etrHoursRemaining', 'etrQuality', 'etrFactors', 'etrIsIllustrative', 'etrLastRecalculatedAt',
@@ -124,6 +148,7 @@ service cloud.firestore {
         data.priorityScore is number && data.priorityScore >= 0 && data.priorityScore <= 100 &&
         data.priorityExplanation is string && data.priorityExplanation.size() <= 600 &&
         data.department is string && data.department.size() <= 80 &&
+        (!('pincode' in data) || (data.pincode is string && data.pincode.size() <= 10)) &&
         data.district is string && data.district.size() <= 80 &&
         data.municipality is string && data.municipality.size() <= 80 &&
         data.ward is string && data.ward.size() <= 60 &&
@@ -228,16 +253,16 @@ service cloud.firestore {
     match /citizens/{citizenId} {
       allow get: if isValidId(citizenId) && isSignedIn() && (existing().uid == request.auth.uid || isOfficer());
       allow list: if isSignedIn() && (existing().uid == request.auth.uid || isOfficer());
-      allow create: if isValidId(citizenId) && isVerified() &&
+      allow create: if isValidId(citizenId) && isSignedIn() &&
         isValidCitizenProfile(incoming()) &&
         (incoming().uid == request.auth.uid || isAdmin());
-      allow update: if isValidId(citizenId) && isVerified() &&
+      allow update: if isValidId(citizenId) && isSignedIn() &&
         isValidCitizenProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().citizenId == existing().citizenId &&
         incoming().registrationDate == existing().registrationDate && (
           isAdmin() ||
-          (isOwner(existing().uid) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredLanguage', 'district', 'municipality', 'ward']))
+          (isOwner(existing().uid) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredLanguage', 'pincode', 'district', 'municipality', 'ward']))
         );
       allow delete: if isValidId(citizenId) && isAdmin();
 
@@ -246,12 +271,12 @@ service cloud.firestore {
           get(/databases/$(database)/documents/citizens/$(citizenId)).data.uid == request.auth.uid || isAdmin()
         );
         allow list: if false;
-        allow create: if isValidId(citizenId) && isValidId(docId) && isVerified() &&
+        allow create: if isValidId(citizenId) && isValidId(docId) && isSignedIn() &&
           isValidPrivateContact(incoming()) &&
           incoming().ownerUid == request.auth.uid &&
           exists(/databases/$(database)/documents/citizens/$(citizenId)) &&
           get(/databases/$(database)/documents/citizens/$(citizenId)).data.uid == request.auth.uid;
-        allow update: if isValidId(citizenId) && isValidId(docId) && isVerified() &&
+        allow update: if isValidId(citizenId) && isValidId(docId) && isSignedIn() &&
           isValidPrivateContact(incoming()) &&
           incoming().ownerUid == existing().ownerUid && (
             isAdmin() ||
@@ -396,6 +421,27 @@ service cloud.firestore {
         isOwner(existing().recipientUid) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['read']);
       allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Officer Registration Applications (Admin Verification Queue — Anti-Privilege-Escalation)
+    // -------------------------------------------------------------------------
+    match /officerApplications/{applicationId} {
+      allow get: if isValidId(applicationId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(applicationId) && isSignedIn() &&
+        isValidOfficerApplication(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'Pending Verification' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(applicationId) && isAdmin() &&
+        isValidOfficerApplication(incoming()) &&
+        incoming().applicationId == existing().applicationId &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(applicationId) && isAdmin();
     }
   }
 }

@@ -14,6 +14,7 @@ import type {
   EscalationRecord,
   Language,
   OfficerProfile,
+  OfficerRegistrationRequest,
   ReadinessChecklistItem,
   Severity,
   SystemConfig,
@@ -34,8 +35,8 @@ import {
   getNextEscalationLevel,
 } from '../engines/escalationEngine';
 import {
-  autoAssignInitialOfficer,
   computePriorityScore,
+  routeAuthorityByLocation,
   routeDepartmentForCategory,
 } from '../engines/priorityAndSurgeEngine';
 import {
@@ -44,9 +45,12 @@ import {
   createEscalationInCloud,
   persistConfigAndAuditToCloud,
   persistOfficerToCloud,
+  registerWithEmailPassword,
   resolveVerifiedRole,
+  signInWithEmailCredentials,
   signInWithGoogle,
   signOutUser,
+  submitOfficerApplicationToCloud,
   subscribeToAuth,
   subscribeToCloudComplaints,
   testConnection,
@@ -55,11 +59,12 @@ import {
 } from '../lib/firebase';
 import { DEFAULT_READINESS_CHECKLIST } from '../utils/exportAndSecurity';
 
-const STORAGE_KEY = 'civicpulse_state_v2';
+const STORAGE_KEY = 'civicpulse_state_v3';
 
 interface PersistedState {
   citizens: CitizenProfile[];
   officers: OfficerProfile[];
+  officerApplications: OfficerRegistrationRequest[];
   complaints: Complaint[];
   escalations: EscalationRecord[];
   config: SystemConfig;
@@ -76,11 +81,40 @@ export interface SubmitComplaintInput {
   severity: Severity;
   publicHealthSafetyRisk: boolean;
   locality: string;
+  pincode?: string;
   ward: string;
   municipality: string;
   district: string;
   evidencePhotoUrl?: string;
   aiTriage?: AiTriageResult;
+}
+
+export interface RegisterCitizenInput {
+  fullName: string;
+  email: string;
+  password?: string;
+  mobile: string;
+  preferredLanguage: Language;
+  pincode: string;
+  district: string;
+  municipality: string;
+  ward: string;
+}
+
+export interface RegisterOfficerInput {
+  fullName: string;
+  employeeId: string;
+  designation: string;
+  department: Department;
+  adminLevel: Exclude<AdminLevel, 'state'>;
+  pincode: string;
+  district: string;
+  municipality: string;
+  ward: string;
+  email: string;
+  password?: string;
+  mobile: string;
+  officePhone: string;
 }
 
 interface CivicContextValue {
@@ -94,6 +128,7 @@ interface CivicContextValue {
   setActiveOfficerId: (id: string) => void;
   citizens: CitizenProfile[];
   officers: OfficerProfile[];
+  officerApplications: OfficerRegistrationRequest[];
   complaints: Complaint[];
   escalations: EscalationRecord[];
   config: SystemConfig;
@@ -107,6 +142,14 @@ interface CivicContextValue {
   cloudError: string | null;
   handleGoogleSignIn: () => Promise<void>;
   handleGoogleSignOut: () => Promise<void>;
+  signInWithEmailAccount: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  registerCitizenAccount: (
+    input: RegisterCitizenInput
+  ) => Promise<{ ok: boolean; citizen?: CitizenProfile; note?: string; error?: string }>;
+  registerOfficerAccount: (
+    input: RegisterOfficerInput
+  ) => Promise<{ ok: boolean; application?: OfficerRegistrationRequest; note?: string; error?: string }>;
+  reviewOfficerApplication: (applicationId: string, decision: 'Approved' | 'Rejected') => void;
   submitComplaint: (input: SubmitComplaintInput) => Complaint;
   acceptComplaint: (complaintId: string) => void;
   assignOfficerAndStaff: (complaintId: string, officerId: string, fieldStaffName: string) => void;
@@ -144,6 +187,9 @@ function loadInitialState(): PersistedState {
         return {
           citizens: parsed.citizens ?? DEMO_CITIZENS,
           officers: parsed.officers ?? DEMO_OFFICERS,
+          officerApplications: Array.isArray(parsed.officerApplications)
+            ? parsed.officerApplications
+            : [],
           complaints: parsed.complaints,
           escalations: parsed.escalations ?? [],
           config: parsed.config,
@@ -163,6 +209,7 @@ function loadInitialState(): PersistedState {
   return {
     citizens: DEMO_CITIZENS,
     officers: DEMO_OFFICERS,
+    officerApplications: [],
     complaints: seed.complaints,
     escalations: seed.escalations,
     config: INITIAL_SYSTEM_CONFIG,
@@ -270,9 +317,12 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [viewerRole, state.officers]);
 
   const activeCitizen = useMemo(() => {
-    const base =
-      state.citizens.find((c) => c.citizenId === activeCitizenId) ?? state.citizens[0];
-    if (firebaseUser && viewerRole === 'citizen') {
+    const byId = state.citizens.find((c) => c.citizenId === activeCitizenId);
+    const byUid = firebaseUser
+      ? state.citizens.find((c) => c.uid === firebaseUser.uid)
+      : undefined;
+    const base = byUid ?? byId ?? state.citizens[0];
+    if (firebaseUser && viewerRole === 'citizen' && !byUid) {
       return {
         ...base,
         uid: firebaseUser.uid,
@@ -379,12 +429,15 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nowIso = now.toISOString();
     const department = routeDepartmentForCategory(input.category);
     const sla = computeSlaDeadlines(input.category, input.severity, nowIso, state.config);
-    const initialOfficer = autoAssignInitialOfficer(
+    const routingMatch = routeAuthorityByLocation({
       department,
-      input.ward,
-      input.municipality,
-      state.officers
-    );
+      pincode: input.pincode,
+      district: input.district,
+      municipality: input.municipality,
+      ward: input.ward,
+      officers: state.officers,
+    });
+    const initialOfficer = routingMatch.officer;
 
     const sameWardActiveCount = state.complaints.filter(
       (c) =>
@@ -406,7 +459,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     const pendingInDepartment = countPendingInDept(state.complaints, department) + 1;
-    const isGenuineRecord = Boolean(firebaseUser);
+    const isGenuineRecord = Boolean(firebaseUser) || !activeCitizen.isDemoData;
 
     const etr = calculateDynamicEtr({
       category: input.category,
@@ -426,13 +479,20 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     const complaintId = `CMP-2026-${Math.floor(2000 + Math.random() * 7999)}`;
+    const cleanPin = input.pincode?.trim() || undefined;
     const timeline: Complaint['timeline'] = [
       {
         id: `TL-${Date.now()}-1`,
         timestamp: nowIso,
         type: 'submitted',
-        title: 'Complaint Submitted by Citizen',
-        description: `Reported by ${activeCitizen.fullName} (${activeCitizen.citizenId}) in ${input.ward}, ${input.municipality}.`,
+        title: 'Complaint Submitted & PIN-Routed to Official Authority',
+        description: `Reported by ${activeCitizen.fullName} (${activeCitizen.citizenId}) in ${input.ward}, ${input.municipality}, ${input.district}${
+          cleanPin ? ` (PIN ${cleanPin})` : ''
+        }. ${routingMatch.matchScope}${
+          initialOfficer
+            ? ` → ${initialOfficer.fullName} (${initialOfficer.designation}, ${initialOfficer.employeeId})`
+            : ''
+        }.`,
         actorName: activeCitizen.fullName,
         actorRole: 'Citizen',
       },
@@ -464,6 +524,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       priorityScore: priority.score,
       priorityExplanation: priority.explanation,
       department,
+      pincode: cleanPin,
       district: input.district,
       municipality: input.municipality,
       ward: input.ward,
@@ -489,7 +550,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       followUpCount: 0,
       latestUpdate: isCriticalImmediate
         ? 'Critical hazard flagged for immediate human review and escalated to senior municipal officer.'
-        : `Automatically routed to ${department}${
+        : `Automatically routed (${routingMatch.matchScope}) to ${department}${
             initialOfficer ? ` (${initialOfficer.fullName}, ${initialOfficer.designation})` : ''
           }.`,
       evidencePhotos: input.evidencePhotoUrl ? [input.evidencePhotoUrl] : [],
@@ -1485,6 +1546,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const fresh: PersistedState = {
       citizens: DEMO_CITIZENS,
       officers: DEMO_OFFICERS,
+      officerApplications: [],
       complaints: seed.complaints,
       escalations: seed.escalations,
       config: INITIAL_SYSTEM_CONFIG,
@@ -1514,6 +1576,294 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     await signOutUser();
   };
 
+  const signInWithEmailAccount = async (
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setCloudError(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      return { ok: false, error: 'Please enter a valid email address.' };
+    }
+    if (password.length < 6) {
+      return { ok: false, error: 'Please enter your password (at least 6 characters).' };
+    }
+    try {
+      await signInWithEmailCredentials(trimmedEmail, password);
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+      if (msg.includes('auth/operation-not-allowed')) {
+        return {
+          ok: false,
+          error:
+            'Email/Password Sign-In is not enabled in Firebase Console yet. Use Google Sign-In or enable Email/Password under Firebase Authentication.',
+        };
+      }
+      if (msg.includes('auth/invalid-credential') || msg.includes('auth/wrong-password')) {
+        return { ok: false, error: 'Invalid email or password. Please verify your credentials.' };
+      }
+      return { ok: false, error: msg };
+    }
+  };
+
+  const registerCitizenAccount = async (
+    input: RegisterCitizenInput
+  ): Promise<{ ok: boolean; citizen?: CitizenProfile; note?: string; error?: string }> => {
+    setCloudError(null);
+    if (input.fullName.trim().length < 2) {
+      return { ok: false, error: 'Full name must be at least 2 characters.' };
+    }
+    if (!input.email.trim().includes('@')) {
+      return { ok: false, error: 'Please enter a valid email address.' };
+    }
+    if (!firebaseUser && (!input.password || input.password.length < 8)) {
+      return { ok: false, error: 'Password must be at least 8 characters.' };
+    }
+    if (!/^[1-9][0-9]{5}$/.test(input.pincode.trim())) {
+      return { ok: false, error: 'Please provide a valid 6-digit Indian PIN code.' };
+    }
+
+    let resolvedUser: User | null = firebaseUser;
+    let note: string | undefined;
+
+    if (!resolvedUser && input.password) {
+      try {
+        resolvedUser = await registerWithEmailPassword(
+          input.email.trim(),
+          input.password,
+          input.fullName.trim()
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('auth/email-already-in-use')) {
+          return {
+            ok: false,
+            error: 'An account with this email already exists. Please use the Sign In tab.',
+          };
+        }
+        if (msg.includes('auth/operation-not-allowed')) {
+          note =
+            'Citizen profile registered in active session. (Enable Email/Password in Firebase Auth or sign in with Google to sync directly to Firestore.)';
+        } else {
+          note = `Citizen profile registered in active session (${msg}).`;
+        }
+      }
+    }
+
+    let citizenId = `CIT-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    if (resolvedUser) {
+      try {
+        citizenId = await upsertCitizenProfileInCloud(resolvedUser, {
+          fullName: input.fullName.trim(),
+          pincode: input.pincode.trim(),
+          district: input.district,
+          municipality: input.municipality,
+          ward: input.ward,
+          preferredLanguage: input.preferredLanguage,
+          mobile: input.mobile.trim(),
+        });
+        note = 'Verified Citizen account created and saved to Firestore with isolated PII storage.';
+      } catch {
+        note = 'Account signed in and Citizen profile saved in portal session.';
+      }
+    }
+
+    const newCitizen: CitizenProfile = {
+      citizenId,
+      uid: resolvedUser?.uid ?? `cit-local-${Date.now().toString(36)}`,
+      fullName: input.fullName.trim(),
+      email: input.email.trim(),
+      mobile: input.mobile.trim() || undefined,
+      preferredLanguage: input.preferredLanguage,
+      pincode: input.pincode.trim(),
+      district: input.district,
+      municipality: input.municipality,
+      ward: input.ward,
+      registrationDate: new Date().toISOString().slice(0, 10),
+      isDemoData: false,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      citizens: [
+        newCitizen,
+        ...prev.citizens.filter(
+          (c) => c.citizenId !== newCitizen.citizenId && c.uid !== newCitizen.uid
+        ),
+      ],
+    }));
+    setActiveCitizenId(newCitizen.citizenId);
+    setLanguage(input.preferredLanguage);
+    setViewerRole('citizen');
+
+    return { ok: true, citizen: newCitizen, note };
+  };
+
+  const registerOfficerAccount = async (
+    input: RegisterOfficerInput
+  ): Promise<{ ok: boolean; application?: OfficerRegistrationRequest; note?: string; error?: string }> => {
+    setCloudError(null);
+    if (input.fullName.trim().length < 2) {
+      return { ok: false, error: 'Officer full name must be at least 2 characters.' };
+    }
+    if (input.employeeId.trim().length < 3) {
+      return { ok: false, error: 'Official Employee / Officer ID is required (e.g., EMP-AP-104).' };
+    }
+    if (!input.email.trim().includes('@')) {
+      return { ok: false, error: 'Please enter a valid official email address.' };
+    }
+    if (!firebaseUser && (!input.password || input.password.length < 8)) {
+      return { ok: false, error: 'Password must be at least 8 characters.' };
+    }
+    if (!/^[1-9][0-9]{5}$/.test(input.pincode.trim())) {
+      return { ok: false, error: 'Please provide a valid 6-digit jurisdiction PIN code.' };
+    }
+
+    let resolvedUser: User | null = firebaseUser;
+    let note: string | undefined;
+
+    if (!resolvedUser && input.password) {
+      try {
+        resolvedUser = await registerWithEmailPassword(
+          input.email.trim(),
+          input.password,
+          input.fullName.trim()
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('auth/email-already-in-use')) {
+          return {
+            ok: false,
+            error: 'An account with this official email already exists. Sign in first, then submit officer verification.',
+          };
+        }
+        note =
+          'Officer credential verification request logged in portal queue. Administrator approval is required before activation.';
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const application: OfficerRegistrationRequest = {
+      applicationId: `OFFAPP-${Date.now().toString(36).toUpperCase().slice(-6)}`,
+      uid: resolvedUser?.uid ?? `off-pending-${Date.now().toString(36)}`,
+      fullName: input.fullName.trim(),
+      employeeId: input.employeeId.trim().toUpperCase(),
+      designation: input.designation,
+      department: input.department,
+      adminLevel: input.adminLevel,
+      pincode: input.pincode.trim(),
+      district: input.district,
+      municipality: input.municipality,
+      ward: input.ward || undefined,
+      email: input.email.trim(),
+      mobile: input.mobile.trim() || 'Not provided',
+      officePhone: input.officePhone.trim() || 'Not provided',
+      status: 'Pending Verification',
+      submittedAt: nowIso,
+    };
+
+    if (resolvedUser) {
+      try {
+        await submitOfficerApplicationToCloud(application);
+        note =
+          'Officer credential application saved to Firestore (/officerApplications) for Administrator verification.';
+      } catch {
+        note =
+          'Officer credential application submitted to portal verification queue for Administrator approval.';
+      }
+    }
+
+    const adminNotif: AppNotification = {
+      notificationId: `NOTIF-OFFAPP-${Date.now()}`,
+      recipientRole: 'admin',
+      title: `Officer Credential Verification Pending: ${application.fullName}`,
+      message: `${application.employeeId} · ${application.designation} (${application.department}) — PIN ${application.pincode}, ${application.municipality}. Review in Identity Directory.`,
+      severity: 'info',
+      read: false,
+      createdAt: nowIso,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      officerApplications: [application, ...prev.officerApplications],
+      notifications: [adminNotif, ...prev.notifications],
+    }));
+
+    return { ok: true, application, note };
+  };
+
+  const reviewOfficerApplication = (
+    applicationId: string,
+    decision: 'Approved' | 'Rejected'
+  ) => {
+    const actor = getCurrentActor();
+    const nowIso = new Date().toISOString();
+
+    setState((prev) => {
+      const target = prev.officerApplications.find((a) => a.applicationId === applicationId);
+      if (!target || target.status !== 'Pending Verification') return prev;
+
+      const updatedApplications = prev.officerApplications.map((a) =>
+        a.applicationId === applicationId
+          ? {
+              ...a,
+              status: decision,
+              reviewedAt: nowIso,
+              reviewedByName: actor.name,
+            }
+          : a
+      );
+
+      let nextOfficers = prev.officers;
+      if (decision === 'Approved') {
+        const newOfficer: OfficerProfile = {
+          officerId: `OFF-VER-${Date.now().toString(36).toUpperCase().slice(-5)}`,
+          employeeId: target.employeeId,
+          uid: target.uid,
+          fullName: target.fullName,
+          designation: target.designation,
+          department: target.department,
+          adminLevel: target.adminLevel,
+          pincode: target.pincode,
+          district: target.district,
+          municipality: target.municipality,
+          ward: target.ward,
+          privateContact: {
+            email: target.email,
+            mobile: target.mobile,
+            officePhone: target.officePhone,
+          },
+          active: true,
+          isDemoData: false,
+        };
+        nextOfficers = [newOfficer, ...prev.officers];
+        if (firebaseUser && verifiedRole === 'admin') {
+          persistOfficerToCloud(newOfficer).catch(() => {});
+        }
+      }
+
+      const auditEntry: AuditLogEntry = {
+        logId: `AUD-${Date.now().toString(36).toUpperCase()}`,
+        timestamp: nowIso,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        section: 'Officer Credential Verification',
+        summary: `${decision} officer registration for ${target.fullName} (${target.employeeId}, ${target.designation}, PIN ${target.pincode}).`,
+        previousValue: 'Pending Verification',
+        newValue: decision,
+      };
+
+      return {
+        ...prev,
+        officerApplications: updatedApplications,
+        officers: nextOfficers,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      };
+    });
+  };
+
   return (
     <CivicContext.Provider
       value={{
@@ -1527,6 +1877,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setActiveOfficerId,
         citizens: state.citizens,
         officers: state.officers,
+        officerApplications: state.officerApplications,
         complaints: state.complaints,
         escalations: state.escalations,
         config: state.config,
@@ -1540,6 +1891,10 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         cloudError,
         handleGoogleSignIn,
         handleGoogleSignOut,
+        signInWithEmailAccount,
+        registerCitizenAccount,
+        registerOfficerAccount,
+        reviewOfficerApplication,
         submitComplaint,
         acceptComplaint,
         assignOfficerAndStaff,

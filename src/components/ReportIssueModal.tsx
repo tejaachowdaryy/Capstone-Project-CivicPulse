@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Sparkles, X, Upload, AlertCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Sparkles, X, Upload, AlertCircle, ShieldCheck } from 'lucide-react';
 import type {
   AiTriageResult,
   Complaint,
@@ -8,8 +8,18 @@ import type {
   Severity,
 } from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
-import { routeDepartmentForCategory } from '../engines/priorityAndSurgeEngine';
-import { validateEvidenceImageFile } from '../utils/exportAndSecurity';
+import {
+  routeAuthorityByLocation,
+  routeDepartmentForCategory,
+} from '../engines/priorityAndSurgeEngine';
+import {
+  deriveTitleFromTranscript,
+  validateEvidenceImageFile,
+} from '../utils/exportAndSecurity';
+import { mergeSpokenTranscript } from '../utils/voiceAccessibility';
+import { VoiceAudioInput } from './VoiceAudioInput';
+import { VoiceDictateFieldButton } from './VoiceDictateFieldButton';
+import { LocationJurisdictionPicker } from './LocationJurisdictionPicker';
 
 interface Props {
   open: boolean;
@@ -18,7 +28,7 @@ interface Props {
 }
 
 export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) => {
-  const { activeCitizen, config, submitComplaint, language } = useCivicStore();
+  const { activeCitizen, officers, config, submitComplaint, language } = useCivicStore();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -27,6 +37,7 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
   const [severity, setSeverity] = useState<Severity>('High');
   const [publicHealthSafetyRisk, setPublicHealthSafetyRisk] = useState(false);
   const [locality, setLocality] = useState('');
+  const [pincode, setPincode] = useState(activeCitizen.pincode || '520010');
   const [ward, setWard] = useState(activeCitizen.ward);
   const [municipality, setMunicipality] = useState(activeCitizen.municipality);
   const [district, setDistrict] = useState(activeCitizen.district);
@@ -39,12 +50,42 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<AiTriageResult | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [activeInterim, setActiveInterim] = useState<string>('');
 
-  if (!open) return null;
+  useEffect(() => {
+    setPincode(activeCitizen.pincode || '520010');
+    setDistrict(activeCitizen.district);
+    setMunicipality(activeCitizen.municipality);
+    setWard(activeCitizen.ward);
+  }, [activeCitizen.citizenId, activeCitizen.pincode, activeCitizen.district, activeCitizen.municipality, activeCitizen.ward]);
 
   const routedDept = routeDepartmentForCategory(category);
   const baselineDays = config.etrBaselinesDays[category][severity];
   const slaHours = config.slaResolutionHours[category][severity];
+
+  const authorityRouting = useMemo(
+    () =>
+      routeAuthorityByLocation({
+        department: routedDept,
+        pincode,
+        district,
+        municipality,
+        ward,
+        officers,
+      }),
+    [routedDept, pincode, district, municipality, ward, officers]
+  );
+
+  if (!open) return null;
+
+  const handleVoiceTranscript = (transcript: string, mode: 'append' | 'replace') => {
+    setFormError(null);
+    setDescription((prev) => mergeSpokenTranscript(prev, transcript, mode));
+    setTitle((prev) => {
+      if (prev.trim().length > 0) return prev;
+      return deriveTitleFromTranscript(transcript);
+    });
+  };
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -108,14 +149,14 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
         severity: nextSev,
         department: routeDepartmentForCategory(nextCat),
         publicHealthSafetyRisk: Boolean(data.publicHealthSafetyRisk),
-        explainabilitySummary: data.explainabilitySummary || 'Analyzed by Gemini AI.',
+        explainabilitySummary: data.explainabilitySummary || 'Analyzed by Automated Triage.',
         teluguSummary: data.teluguSummary,
         suggestedActions: Array.isArray(data.suggestedActions) ? data.suggestedActions : [],
         confidenceLabel: data.confidenceLabel || 'High',
         source: 'gemini',
       });
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Unable to reach Gemini AI triage endpoint.');
+      setAiError(err instanceof Error ? err.message : 'Unable to reach triage endpoint.');
     } finally {
       setAiLoading(false);
     }
@@ -133,7 +174,11 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
       return;
     }
     if (locality.trim().length < 2) {
-      setFormError('Please specify the street or locality.');
+      setFormError('Please specify the street or locality landmark.');
+      return;
+    }
+    if (!/^[1-9][0-9]{5}$/.test(pincode.trim())) {
+      setFormError('Please enter a valid 6-digit Indian Postal PIN code.');
       return;
     }
 
@@ -145,6 +190,7 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
       severity,
       publicHealthSafetyRisk,
       locality: locality.trim(),
+      pincode: pincode.trim(),
       ward,
       municipality,
       district,
@@ -198,23 +244,49 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
             </div>
           )}
 
+          {/* Voice-to-Type, Audio Recording, and Upload Audio & Transcribe */}
+          <VoiceAudioInput
+            language={formLang}
+            variant="panel"
+            onTranscriptReady={handleVoiceTranscript}
+          />
+
+          {activeInterim && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="px-3 py-2 bg-red-50 border border-red-200 rounded-md text-xs text-red-800"
+            >
+              Listening: <span className="italic">&ldquo;{activeInterim}&rdquo;</span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
               <label htmlFor="issue-title" className="block text-xs font-medium text-slate-700 mb-1">
-                Issue Title (English or Telugu)
+                Issue Title (Type or Speak — English / Telugu)
               </label>
-              <input
-                id="issue-title"
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Drinking water pipe leaking near Ward 14 school"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  id="issue-title"
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g., Drinking water pipe leaking near Ward 14 school"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <VoiceDictateFieldButton
+                  language={formLang}
+                  fieldLabel="Issue Title"
+                  onText={(spoken) => setTitle((prev) => mergeSpokenTranscript(prev, spoken))}
+                  onInterim={setActiveInterim}
+                  onError={setFormError}
+                />
+              </div>
             </div>
             <div>
               <label htmlFor="issue-lang" className="block text-xs font-medium text-slate-700 mb-1">
-                Submission Language
+                Voice & Submission Language
               </label>
               <select
                 id="issue-lang"
@@ -229,9 +301,26 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
           </div>
 
           <div>
-            <label htmlFor="issue-description" className="block text-xs font-medium text-slate-700 mb-1">
-              Detailed Description
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="issue-description" className="block text-xs font-medium text-slate-700">
+                Detailed Description (Type or Speak)
+              </label>
+              <VoiceDictateFieldButton
+                language={formLang}
+                fieldLabel="Detailed Description"
+                size="sm"
+                showLabel
+                labelText={formLang === 'te' ? 'మాట్లాడి టైప్' : 'Voice Type'}
+                onText={(spoken) => {
+                  setDescription((prev) => mergeSpokenTranscript(prev, spoken));
+                  setTitle((prev) =>
+                    prev.trim().length > 0 ? prev : deriveTitleFromTranscript(spoken)
+                  );
+                }}
+                onInterim={setActiveInterim}
+                onError={setFormError}
+              />
+            </div>
             <textarea
               id="issue-description"
               rows={3}
@@ -332,54 +421,41 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
             </label>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="issue-locality" className="block text-xs font-medium text-slate-700 mb-1">
-                Street / Locality Landmark
-              </label>
+          {/* Postal PIN Code & Cascading District -> Mandal -> Village Selector */}
+          <LocationJurisdictionPicker
+            idPrefix="report"
+            pincode={pincode}
+            district={district}
+            municipality={municipality}
+            ward={ward}
+            onChange={(loc) => {
+              setPincode(loc.pincode);
+              setDistrict(loc.district);
+              setMunicipality(loc.municipality);
+              setWard(loc.ward);
+            }}
+          />
+
+          {/* Street / Landmark Input with inline Voice Dictation */}
+          <div>
+            <label htmlFor="issue-locality" className="block text-xs font-medium text-slate-700 mb-1">
+              Street / Locality Landmark *
+            </label>
+            <div className="flex items-center gap-2">
               <input
                 id="issue-locality"
                 type="text"
                 value={locality}
                 onChange={(e) => setLocality(e.target.value)}
-                placeholder="e.g., Patamata 2nd Lane, Near Market"
+                placeholder="e.g., Patamata 2nd Lane, Near Primary School"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
-            </div>
-            <div>
-              <label htmlFor="issue-ward" className="block text-xs font-medium text-slate-700 mb-1">
-                Ward / Village
-              </label>
-              <input
-                id="issue-ward"
-                type="text"
-                value={ward}
-                onChange={(e) => setWard(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-            <div>
-              <label htmlFor="issue-muni" className="block text-xs font-medium text-slate-700 mb-1">
-                Municipality / Mandal
-              </label>
-              <input
-                id="issue-muni"
-                type="text"
-                value={municipality}
-                onChange={(e) => setMunicipality(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-            <div>
-              <label htmlFor="issue-district" className="block text-xs font-medium text-slate-700 mb-1">
-                District
-              </label>
-              <input
-                id="issue-district"
-                type="text"
-                value={district}
-                onChange={(e) => setDistrict(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              <VoiceDictateFieldButton
+                language={formLang}
+                fieldLabel="Street or Locality Landmark"
+                onText={(spoken) => setLocality((prev) => mergeSpokenTranscript(prev, spoken))}
+                onInterim={setActiveInterim}
+                onError={setFormError}
               />
             </div>
           </div>
@@ -409,23 +485,72 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
             </div>
           </div>
 
-          {/* Transparent Routing + Separate ETR & SLA Preview */}
-          <div className="border-t border-slate-200 pt-4 text-xs text-slate-600 grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <span className="text-slate-500">Auto-Routed Department</span>
-              <p className="font-semibold text-slate-900 mt-0.5">{routedDept}</p>
+          {/* Live Official Authority Routing Preview (Matched from Officer DB) */}
+          <div className="bg-[#F8FAFC] border border-[#CBD5E1] rounded-md p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#0B2A4A]" aria-hidden="true" />
+                <span className="text-xs font-semibold text-[#0B2A4A]">
+                  Official Authority Routing Preview (Matched from Officer DB)
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                {authorityRouting.matchScope}
+              </span>
             </div>
-            <div>
-              <span className="text-slate-500">Illustrative ETR Baseline</span>
-              <p className="font-mono font-semibold text-blue-800 tabular-nums mt-0.5">
-                ~{baselineDays} {baselineDays === 1 ? 'day' : 'days'} (adjusted by workload)
-              </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <span className="text-slate-500">Assigned Responsible Officer</span>
+                {authorityRouting.officer ? (
+                  <div className="mt-0.5">
+                    <p className="font-semibold text-slate-900">
+                      {authorityRouting.officer.fullName}
+                    </p>
+                    <p className="text-slate-600">
+                      {authorityRouting.officer.designation} ·{' '}
+                      <span className="font-mono">
+                        {authorityRouting.officer.employeeId}
+                      </span>
+                    </p>
+                  </div>
+                ) : (
+                  <p className="font-medium text-slate-700 mt-0.5">
+                    Department Central Queue ({routedDept})
+                  </p>
+                )}
+              </div>
+              <div>
+                <span className="text-slate-500">Escalation Supervision Chain</span>
+                <p className="text-slate-800 mt-0.5">
+                  {[
+                    authorityRouting.escalationChain.municipal,
+                    authorityRouting.escalationChain.district,
+                  ]
+                    .filter((o): o is NonNullable<typeof o> => Boolean(o))
+                    .map((o) => `${o.designation} (${o.fullName})`)
+                    .join(' → ') || 'Municipal Commissioner → District Grievance Officer'}
+                </p>
+              </div>
             </div>
-            <div>
-              <span className="text-slate-500">Official SLA Target</span>
-              <p className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
-                {slaHours} hours resolution
-              </p>
+
+            <div className="border-t border-slate-200 pt-3 text-xs text-slate-600 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <span className="text-slate-500">Auto-Routed Department</span>
+                <p className="font-semibold text-slate-900 mt-0.5">{routedDept}</p>
+              </div>
+              <div>
+                <span className="text-slate-500">Illustrative ETR Baseline</span>
+                <p className="font-mono font-semibold text-blue-800 tabular-nums mt-0.5">
+                  ~{baselineDays} {baselineDays === 1 ? 'day' : 'days'} (workload adjusted)
+                </p>
+              </div>
+              <div>
+                <span className="text-slate-500">Official SLA Target</span>
+                <p className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                  {slaHours} hours resolution
+                </p>
+              </div>
             </div>
           </div>
 

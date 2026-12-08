@@ -6,9 +6,38 @@ import type {
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp3',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/mp4',
+  'audio/aac',
+  'audio/flac',
+]);
+const MAX_AUDIO_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB
+
+const AUDIO_EXTENSION_TO_MIME: Record<string, string> = {
+  webm: 'audio/webm',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+};
 
 export interface ImageValidationResult {
   valid: boolean;
+  error?: string;
+}
+
+export interface AudioValidationResult {
+  valid: boolean;
+  normalizedMime?: string;
   error?: string;
 }
 
@@ -29,6 +58,61 @@ export function validateEvidenceImageFile(file: {
     };
   }
   return { valid: true };
+}
+
+export function normalizeAudioMimeType(rawMime: string, filename?: string): string | null {
+  const base = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/m4a' || base === 'audio/x-m4a') return 'audio/mp4';
+  if (ALLOWED_AUDIO_MIMES.has(base)) return base;
+
+  if ((!base || base === 'application/octet-stream') && filename) {
+    const ext = filename.split('.').pop()?.trim().toLowerCase() || '';
+    if (ext && AUDIO_EXTENSION_TO_MIME[ext]) {
+      return AUDIO_EXTENSION_TO_MIME[ext];
+    }
+  }
+  return null;
+}
+
+export function validateAudioInputFile(file: {
+  type: string;
+  size: number;
+  name?: string;
+}): AudioValidationResult {
+  const normalizedMime = normalizeAudioMimeType(file.type, file.name);
+  if (!normalizedMime) {
+    return {
+      valid: false,
+      error: 'Only WebM, MP3, WAV, OGG, M4A, AAC, or FLAC audio recordings are supported.',
+    };
+  }
+  if (file.size <= 0 || file.size > MAX_AUDIO_UPLOAD_BYTES) {
+    return {
+      valid: false,
+      error: 'Audio recording must be larger than 0 bytes and under 8 MB.',
+    };
+  }
+  return { valid: true, normalizedMime };
+}
+
+export function deriveTitleFromTranscript(transcript: string, maxLength = 88): string {
+  const cleaned = transcript.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  const firstSentence = cleaned.split(/[.!?।\n]/)[0]?.trim() || cleaned;
+  if (firstSentence.length <= maxLength) {
+    return firstSentence;
+  }
+  const truncated = firstSentence.slice(0, maxLength);
+  const lastSpace = truncated.lastIndexOf(' ');
+  return (lastSpace > 24 ? truncated.slice(0, lastSpace) : truncated).trim();
+}
+
+export function formatRecordingDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 /**
@@ -71,6 +155,7 @@ export function buildComplaintsCsv(complaints: Complaint[]): string {
     'Ward',
     'Municipality',
     'District',
+    'PIN Code',
     'Assigned Officer',
     'Designation',
     'Field Staff',
@@ -96,6 +181,7 @@ export function buildComplaintsCsv(complaints: Complaint[]): string {
     c.ward,
     c.municipality,
     c.district,
+    c.pincode ?? '',
     c.assignedOfficerName ?? 'Unassigned',
     c.assignedOfficerDesignation ?? '',
     c.fieldStaffName ?? '',
@@ -241,7 +327,7 @@ export interface FirestoreCollectionSchemaSummary {
 export const FIRESTORE_SCHEMA_INVENTORY: FirestoreCollectionSchemaSummary[] = [
   {
     path: '/citizens/{citizenId}',
-    purpose: 'Managed citizen identity & jurisdiction',
+    purpose: 'Managed citizen identity & PIN-mapped jurisdiction',
     accessPolicy: 'Owner or verified Officer/Admin; bounded fields',
     piiIsolated: true,
   },
@@ -253,7 +339,7 @@ export const FIRESTORE_SCHEMA_INVENTORY: FirestoreCollectionSchemaSummary[] = [
   },
   {
     path: '/officers/{officerId}',
-    purpose: 'Active government officer directory & designations',
+    purpose: 'Active government officer directory & PIN jurisdictions',
     accessPolicy: 'Signed-in read (active); Admin-only writes',
     piiIsolated: true,
   },
@@ -264,8 +350,14 @@ export const FIRESTORE_SCHEMA_INVENTORY: FirestoreCollectionSchemaSummary[] = [
     piiIsolated: true,
   },
   {
+    path: '/officerApplications/{applicationId}',
+    purpose: 'Self-registered officer credential verification queue',
+    accessPolicy: 'Applicant submits Pending Verification; Admin approves',
+    piiIsolated: true,
+  },
+  {
     path: '/complaints/{complaintId}',
-    purpose: 'Grievance records, dynamic ETR, SLA & timeline',
+    purpose: 'Grievance records, PIN authority routing, dynamic ETR & SLA',
     accessPolicy: 'Owner or verified Officer; action-scoped updates',
     piiIsolated: false,
   },

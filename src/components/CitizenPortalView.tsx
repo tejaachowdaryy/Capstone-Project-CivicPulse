@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Search } from 'lucide-react';
+import { ChevronRight, Mic, Search } from 'lucide-react';
 import { useCivicStore } from '../context/CivicStore';
 import { formatCivicDate, formatRemainingTime } from '../engines/etrEngine';
 import { getAdminLevelLabel } from '../engines/escalationEngine';
 import { getRedactedCitizenContact } from '../engines/priorityAndSurgeEngine';
 import { t } from '../i18n/translations';
+import { VoiceDictateFieldButton } from './VoiceDictateFieldButton';
 
 interface Props {
   onSelectComplaint: (complaintId: string) => void;
@@ -80,7 +81,15 @@ export const CitizenPortalView: React.FC<Props> = ({ onSelectComplaint, onOpenRe
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenReportModal}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] transition-colors whitespace-nowrap"
+            >
+              <Mic className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t(language, 'fileByVoice')}</span>
+            </button>
             <div>
               <label htmlFor="switch-citizen-persona" className="sr-only">
                 Select Demo Citizen Profile
@@ -161,21 +170,28 @@ export const CitizenPortalView: React.FC<Props> = ({ onSelectComplaint, onOpenRe
             </button>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <label htmlFor="citizen-complaint-search" className="sr-only">
-              Search complaints by ID, title, or department
-            </label>
-            <input
-              id="citizen-complaint-search"
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search ID, issue, or department..."
-              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+          <div className="flex items-center gap-2 w-full sm:w-80">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <label htmlFor="citizen-complaint-search" className="sr-only">
+                Search complaints by ID, title, or department
+              </label>
+              <input
+                id="citizen-complaint-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search ID, issue, or department..."
+                className="w-full pl-9 pr-3 py-1.5 min-h-[38px] text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+            <VoiceDictateFieldButton
+              language={language}
+              fieldLabel="Search complaints"
+              onText={(spoken) => setSearchQuery(spoken)}
             />
           </div>
         </div>
