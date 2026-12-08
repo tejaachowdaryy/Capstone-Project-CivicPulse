@@ -46,10 +46,6 @@ export const LocationJurisdictionPicker: React.FC<Props> = ({
   const [remoteResult, setRemoteResult] = useState<PincodeLookupResult | null>(null);
   const lastLookedUpRef = useRef<string>('');
 
-  useEffect(() => {
-    setPinInput(pincode);
-  }, [pincode]);
-
   const performPinLookup = useCallback(
     async (rawPin: string) => {
       const clean = rawPin.replace(/\D/g, '').slice(0, 6);
@@ -119,6 +115,13 @@ export const LocationJurisdictionPicker: React.FC<Props> = ({
     },
     [onChange]
   );
+
+  useEffect(() => {
+    setPinInput(pincode);
+    if (isValidIndianPincode(pincode) && pincode !== lastLookedUpRef.current) {
+      void performPinLookup(pincode);
+    }
+  }, [pincode, performPinLookup]);
 
   const handlePinInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const digits = e.target.value.replace(/\D/g, '').slice(0, 6);

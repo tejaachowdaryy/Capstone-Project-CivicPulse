@@ -23,6 +23,7 @@ import {
 import { DEMO_OFFICERS } from '../data/demoSeed';
 import {
   buildPincodeResultFromRemote,
+  extractIndianPincodeFromText,
   getDistrictNames,
   getMandalsForDistrict,
   getPincodeForLocation,
@@ -556,6 +557,16 @@ test('PIN code directory, India Post parser, cascading dropdowns, and official a
   assert.equal(isValidIndianPincode('520010'), true);
   assert.equal(isValidIndianPincode('012345'), false);
   assert.equal(isValidIndianPincode('52001'), false);
+
+  assert.equal(
+    extractIndianPincodeFromText('Patamata 2nd Lane, Vijayawada 520010'),
+    '520010'
+  );
+  assert.equal(
+    extractIndianPincodeFromText('Near Auto Nagar Bus Depot, PIN-520007, AP'),
+    '520007'
+  );
+  assert.equal(extractIndianPincodeFromText('No postal code here 12345'), null);
 
   const local520010 = lookupLocalPincode('520010');
   assert.ok(local520010 !== null);

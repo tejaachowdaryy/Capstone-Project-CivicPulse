@@ -229,6 +229,15 @@ export function isValidIndianPincode(pincode: string): boolean {
   return /^[1-9][0-9]{5}$/.test(pincode.trim());
 }
 
+/**
+ * Extracts the first valid 6-digit Indian Postal PIN code from a free-form address or spoken text.
+ */
+export function extractIndianPincodeFromText(text: string): string | null {
+  if (!text) return null;
+  const match = text.match(/(?:^|\D)([1-9][0-9]{5})(?:\D|$)/);
+  return match ? match[1] : null;
+}
+
 export function getDistrictNames(): string[] {
   return OFFICIAL_JURISDICTION_DIRECTORY.map((d) => d.name);
 }

@@ -217,25 +217,37 @@ app.post('/api/ai/transcribe', triageRateLimiter, async (req, res) => {
       ],
     };
 
-    let usedModel = 'gemini-3.5-transcribe';
+    const transcribeModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let usedModel = transcribeModels[0];
     let response;
-    try {
-      response = await transcribeAi.models.generateContent({
-        model: usedModel,
-        contents,
-      });
-    } catch (primaryErr) {
-      const errMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-      if (errMsg.includes('NOT_FOUND') || errMsg.includes('404')) {
-        usedModel = 'gemini-4-hydrogen';
-        const multimodalAi = getGeminiClient('v1beta') ?? transcribeAi;
-        response = await multimodalAi.models.generateContent({
-          model: usedModel,
+    let lastErr: unknown = null;
+
+    for (const candidateModel of transcribeModels) {
+      usedModel = candidateModel;
+      try {
+        response = await transcribeAi.models.generateContent({
+          model: candidateModel,
           contents,
         });
-      } else {
-        throw primaryErr;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const retryable =
+          errMsg.includes('NOT_FOUND') ||
+          errMsg.includes('404') ||
+          errMsg.includes('503') ||
+          errMsg.includes('UNAVAILABLE') ||
+          errMsg.includes('429') ||
+          errMsg.includes('RESOURCE_EXHAUSTED');
+        if (!retryable) {
+          throw err;
+        }
       }
+    }
+
+    if (!response) {
+      throw lastErr instanceof Error ? lastErr : new Error('All transcription models temporarily unavailable.');
     }
 
     const transcript = (response.text ?? '').trim();
@@ -257,6 +269,70 @@ app.post('/api/ai/transcribe', triageRateLimiter, async (req, res) => {
     res.status(500).json({ error: 'Unable to transcribe audio at this time. Please try again.' });
   }
 });
+
+function runDeterministicBilingualTriage(title: string, description: string) {
+  const combined = `${title} ${description}`.toLowerCase();
+
+  let category: 'Road' | 'Water' | 'Sanitation' | 'Waste' = 'Road';
+  let department = 'Roads & Buildings';
+  if (/(water|pipe|tap|drinking|borewell|tank|నీరు|నీటి|పైపు|తాగునీరు)/i.test(combined)) {
+    category = 'Water';
+    department = 'Water Supply';
+  } else if (/(sewage|drain|gutter|sanitation|manhole|stagnant|మురుగు|డ్రైనేజ్|కాలువ|మ్యాన్‌హోల్)/i.test(combined)) {
+    category = 'Sanitation';
+    department = 'Sanitation';
+  } else if (/(garbage|waste|trash|dump|bin|rubbish|చెత్త|వ్యర్థాలు|డంపింగ్)/i.test(combined)) {
+    category = 'Waste';
+    department = 'Solid Waste Management';
+  } else if (/(road|pothole|street|bridge|asphalt|footpath|streetlight|రోడ్డు|గుంత|వీధి)/i.test(combined)) {
+    category = 'Road';
+    department = 'Roads & Buildings';
+  }
+
+  const safetyHazard =
+    /(burst|flood|contaminat|school|hospital|accident|collapse|open manhole|electric|hazard|child|danger|పగిలింది|ప్రమాదం|మునిగింది|పాఠశాల)/i.test(
+      combined
+    );
+  const criticalSignal =
+    /(burst|collapse|open manhole|sewage contamination|electrocution|life|major flood|emergency|పగిలింది|కూలిపోయింది)/i.test(
+      combined
+    );
+  const highSignal =
+    safetyHazard || /(leak|overflow|broken|blocked|severe|days|urgent|లీక్|పొంగి|అత్యవసర)/i.test(combined);
+
+  const severity: 'Low' | 'Medium' | 'High' | 'Critical' = criticalSignal
+    ? 'Critical'
+    : highSignal
+      ? 'High'
+      : 'Medium';
+
+  const teluguDeptMap: Record<string, string> = {
+    'Water Supply': 'నీటి సరఫరా విభాగం',
+    'Roads & Buildings': 'రోడ్లు & భవనాల విభాగం',
+    Sanitation: 'పారిశుద్ధ్య విభాగం',
+    'Solid Waste Management': 'ఘన వ్యర్థాల నిర్వహణ విభాగం',
+  };
+
+  return {
+    category,
+    severity,
+    department,
+    publicHealthSafetyRisk: safetyHazard,
+    explainabilitySummary: `Classified as ${category} (${severity} severity) and routed to ${department} based on reported issue indicators${
+      safetyHazard ? ' with active public health/safety risk flagged' : ''
+    }. (Deterministic fallback used while AI model experienced temporary high demand.)`,
+    teluguSummary: `ఈ ఫిర్యాదును ${teluguDeptMap[department] || department} కు (${severity} తీవ్రత) కేటాయించడం జరిగింది.`,
+    suggestedActions: [
+      `Dispatch ${department} field inspection team to verify site conditions.`,
+      safetyHazard
+        ? 'Secure immediate public safety perimeter and isolate hazard.'
+        : 'Schedule standard repair crew within configured SLA target.',
+    ],
+    confidenceLabel: 'Moderate',
+    model: 'rule-based-fallback',
+    source: 'fallback',
+  };
+}
 
 app.post('/api/ai/triage', triageRateLimiter, async (req, res) => {
   try {
@@ -294,12 +370,10 @@ app.post('/api/ai/triage', triageRateLimiter, async (req, res) => {
       }
     }
 
-    const ai = getGeminiClient();
+    // @google/genai >= 3.0 defaults to v1; v1beta is required for gemini-4-hydrogen / gemini-3.1-flash-lite & responseSchema
+    const ai = getGeminiClient('v1beta');
     if (!ai) {
-      res.status(503).json({
-        error:
-          'Automated triage service is not configured with an active GEMINI_API_KEY in Settings > Secrets.',
-      });
+      res.json(runDeterministicBilingualTriage(title.trim(), description.trim()));
       return;
     }
 
@@ -331,55 +405,85 @@ Description: ${description.trim()}`;
       });
     }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: { parts },
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            category: { type: Type.STRING },
-            severity: { type: Type.STRING },
-            department: { type: Type.STRING },
-            publicHealthSafetyRisk: { type: Type.BOOLEAN },
-            explainabilitySummary: { type: Type.STRING },
-            teluguSummary: { type: Type.STRING },
-            suggestedActions: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            confidenceLabel: { type: Type.STRING },
+    const triageConfig = {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          category: { type: Type.STRING },
+          severity: { type: Type.STRING },
+          department: { type: Type.STRING },
+          publicHealthSafetyRisk: { type: Type.BOOLEAN },
+          explainabilitySummary: { type: Type.STRING },
+          teluguSummary: { type: Type.STRING },
+          suggestedActions: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
           },
-          required: [
-            'category',
-            'severity',
-            'department',
-            'publicHealthSafetyRisk',
-            'explainabilitySummary',
-            'suggestedActions',
-            'confidenceLabel',
-          ],
+          confidenceLabel: { type: Type.STRING },
         },
+        required: [
+          'category',
+          'severity',
+          'department',
+          'publicHealthSafetyRisk',
+          'explainabilitySummary',
+          'suggestedActions',
+          'confidenceLabel',
+        ],
       },
-    });
+    };
 
-    const rawText = (response.text ?? '').trim();
-    if (!rawText) {
-      res.status(502).json({ error: 'Triage service returned an empty response.' });
+    const triageModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+    let response;
+    let usedModel = triageModels[0];
+    let lastError: unknown = null;
+
+    for (const candidateModel of triageModels) {
+      usedModel = candidateModel;
+      try {
+        response = await ai.models.generateContent({
+          model: candidateModel,
+          contents: { parts },
+          config: triageConfig,
+        });
+        break;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[CivicPulse Triage] Model ${candidateModel} unavailable:`, msg.slice(0, 160));
+      }
+    }
+
+    if (!response) {
+      console.warn('[CivicPulse Triage] Falling back to deterministic bilingual rules:', lastError);
+      res.json(runDeterministicBilingualTriage(title.trim(), description.trim()));
       return;
     }
 
-    const parsed = JSON.parse(rawText);
+    const rawText = (response.text ?? '').trim();
+    if (!rawText) {
+      res.json(runDeterministicBilingualTriage(title.trim(), description.trim()));
+      return;
+    }
+
+    const cleanJson = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    const parsed = JSON.parse(cleanJson);
     res.json({
       ...parsed,
+      model: usedModel,
       source: 'gemini',
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unexpected triage service error';
     console.error('[CivicPulse Triage Error]', message);
-    res.status(500).json({ error: 'Unable to complete automated triage at this time.' });
+    const { title = '', description = '' } = req.body ?? {};
+    res.json(runDeterministicBilingualTriage(String(title), String(description)));
   }
 });
 

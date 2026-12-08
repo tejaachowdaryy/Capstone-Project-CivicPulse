@@ -53,8 +53,13 @@ import {
   submitOfficerApplicationToCloud,
   subscribeToAuth,
   subscribeToCloudComplaints,
+  subscribeToCloudEscalations,
+  subscribeToCloudOfficerApplications,
+  subscribeToCloudOfficers,
+  subscribeToCloudSystemConfig,
   testConnection,
   updateComplaintInCloud,
+  updateOfficerApplicationStatusInCloud,
   upsertCitizenProfileInCloud,
 } from '../lib/firebase';
 import { DEFAULT_READINESS_CHECKLIST } from '../utils/exportAndSecurity';
@@ -140,6 +145,9 @@ interface CivicContextValue {
   firestoreOnline: boolean;
   authReady: boolean;
   cloudError: string | null;
+  liveDataOnly: boolean;
+  setLiveDataOnly: (enabled: boolean) => void;
+  activeRealtimeStreams: string[];
   handleGoogleSignIn: () => Promise<void>;
   handleGoogleSignOut: () => Promise<void>;
   signInWithEmailAccount: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
@@ -230,6 +238,23 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [firestoreOnline, setFirestoreOnline] = useState<boolean>(false);
   const [authReady, setAuthReady] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [liveDataOnly, setLiveDataOnlyState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('civicpulse_live_only') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [activeRealtimeStreams, setActiveRealtimeStreams] = useState<string[]>([]);
+
+  const setLiveDataOnly = (enabled: boolean) => {
+    setLiveDataOnlyState(enabled);
+    try {
+      localStorage.setItem('civicpulse_live_only', String(enabled));
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   useEffect(() => {
     try {
@@ -240,17 +265,20 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [state]);
 
   useEffect(() => {
-    let unsubCloud: (() => void) | null = null;
+    let unsubs: (() => void)[] = [];
+
+    const clearCloudListeners = () => {
+      unsubs.forEach((fn) => fn());
+      unsubs = [];
+      setActiveRealtimeStreams([]);
+    };
 
     testConnection()
       .then((ok) => setFirestoreOnline(ok))
       .catch(() => setFirestoreOnline(false));
 
     const unsubAuth = subscribeToAuth(async (user) => {
-      if (unsubCloud) {
-        unsubCloud();
-        unsubCloud = null;
-      }
+      clearCloudListeners();
 
       setFirebaseUser(user);
       setAuthReady(true);
@@ -272,24 +300,97 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         await upsertCitizenProfileInCloud(user, {
+          pincode: DEMO_CITIZENS[0].pincode,
           district: DEMO_CITIZENS[0].district,
           municipality: DEMO_CITIZENS[0].municipality,
           ward: DEMO_CITIZENS[0].ward,
           preferredLanguage: 'en',
         }).catch(() => {});
 
-        unsubCloud = subscribeToCloudComplaints(
-          user.uid,
-          resolved,
-          (cloudComplaints) => {
-            if (cloudComplaints.length === 0) return;
-            setState((prev) => {
-              const cloudById = new Map(cloudComplaints.map((c) => [c.complaintId, c]));
-              const keptLocal = prev.complaints.filter((c) => !cloudById.has(c.complaintId));
-              return { ...prev, complaints: [...cloudComplaints, ...keptLocal] };
-            });
-          },
-          (msg) => setCloudError(msg)
+        const streams = ['complaints', 'officers', 'escalations', 'systemConfig'];
+        if (resolved === 'admin') streams.push('officerApplications');
+        setActiveRealtimeStreams(streams);
+
+        unsubs.push(
+          subscribeToCloudComplaints(
+            user.uid,
+            resolved,
+            (cloudComplaints) => {
+              if (cloudComplaints.length === 0) return;
+              setState((prev) => {
+                const cloudById = new Map(cloudComplaints.map((c) => [c.complaintId, c]));
+                const keptLocal = prev.complaints.filter((c) => !cloudById.has(c.complaintId));
+                return { ...prev, complaints: [...cloudComplaints, ...keptLocal] };
+              });
+            },
+            (msg) => setCloudError(msg)
+          )
+        );
+
+        unsubs.push(
+          subscribeToCloudOfficers(
+            resolved,
+            (cloudOfficers) => {
+              if (cloudOfficers.length === 0) return;
+              setState((prev) => {
+                const cloudById = new Map(cloudOfficers.map((o) => [o.officerId, o]));
+                const keptLocal = prev.officers.filter((o) => !cloudById.has(o.officerId));
+                return { ...prev, officers: [...cloudOfficers, ...keptLocal] };
+              });
+            },
+            () => {}
+          )
+        );
+
+        unsubs.push(
+          subscribeToCloudEscalations(
+            user.uid,
+            resolved,
+            (cloudEscalations) => {
+              if (cloudEscalations.length === 0) return;
+              setState((prev) => {
+                const cloudById = new Map(cloudEscalations.map((e) => [e.escalationId, e]));
+                const keptLocal = prev.escalations.filter((e) => !cloudById.has(e.escalationId));
+                return { ...prev, escalations: [...cloudEscalations, ...keptLocal] };
+              });
+            },
+            () => {}
+          )
+        );
+
+        unsubs.push(
+          subscribeToCloudOfficerApplications(
+            resolved,
+            (cloudApps) => {
+              if (cloudApps.length === 0) return;
+              setState((prev) => {
+                const cloudById = new Map(cloudApps.map((a) => [a.applicationId, a]));
+                const keptLocal = prev.officerApplications.filter(
+                  (a) => !cloudById.has(a.applicationId)
+                );
+                return { ...prev, officerApplications: [...cloudApps, ...keptLocal] };
+              });
+            },
+            () => {}
+          )
+        );
+
+        unsubs.push(
+          subscribeToCloudSystemConfig((partial) => {
+            setState((prev) => ({
+              ...prev,
+              config: {
+                ...prev.config,
+                ...(partial.etrBaselinesDays ? { etrBaselinesDays: partial.etrBaselinesDays } : {}),
+                ...(partial.slaResponseHours ? { slaResponseHours: partial.slaResponseHours } : {}),
+                ...(partial.slaResolutionHours ? { slaResolutionHours: partial.slaResolutionHours } : {}),
+                ...(partial.departmentResources ? { departmentResources: partial.departmentResources } : {}),
+                ...(partial.escalationRules ? { escalationRules: partial.escalationRules } : {}),
+                ...(partial.notifications ? { notifications: partial.notifications } : {}),
+              },
+              readinessChecklist: partial.readinessChecklist ?? prev.readinessChecklist,
+            }));
+          })
         );
       } catch (err) {
         setCloudError(err instanceof Error ? err.message : 'Unable to sync cloud records');
@@ -297,7 +398,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     return () => {
-      if (unsubCloud) unsubCloud();
+      clearCloudListeners();
       unsubAuth();
     };
   }, []);
@@ -1843,6 +1944,10 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
+      if (firebaseUser && verifiedRole === 'admin') {
+        updateOfficerApplicationStatusInCloud(applicationId, decision, actor.name).catch(() => {});
+      }
+
       const auditEntry: AuditLogEntry = {
         logId: `AUD-${Date.now().toString(36).toUpperCase()}`,
         timestamp: nowIso,
@@ -1864,6 +1969,16 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
+  const visibleComplaints = useMemo(
+    () => (liveDataOnly ? state.complaints.filter((c) => !c.isDemoData) : state.complaints),
+    [liveDataOnly, state.complaints]
+  );
+
+  const visibleEscalations = useMemo(
+    () => (liveDataOnly ? state.escalations.filter((e) => !e.isDemoData) : state.escalations),
+    [liveDataOnly, state.escalations]
+  );
+
   return (
     <CivicContext.Provider
       value={{
@@ -1878,8 +1993,8 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         citizens: state.citizens,
         officers: state.officers,
         officerApplications: state.officerApplications,
-        complaints: state.complaints,
-        escalations: state.escalations,
+        complaints: visibleComplaints,
+        escalations: visibleEscalations,
         config: state.config,
         auditLogs: state.auditLogs,
         notifications: state.notifications,
@@ -1889,6 +2004,9 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         firestoreOnline,
         authReady,
         cloudError,
+        liveDataOnly,
+        setLiveDataOnly,
+        activeRealtimeStreams,
         handleGoogleSignIn,
         handleGoogleSignOut,
         signInWithEmailAccount,

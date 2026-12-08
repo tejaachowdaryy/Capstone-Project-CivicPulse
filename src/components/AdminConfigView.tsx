@@ -31,6 +31,7 @@ export const AdminConfigView: React.FC = () => {
     viewerRole,
     config,
     officers,
+    officerApplications,
     citizens,
     complaints,
     escalations,
@@ -40,6 +41,9 @@ export const AdminConfigView: React.FC = () => {
     firebaseUser,
     verifiedRole,
     firestoreOnline,
+    liveDataOnly,
+    setLiveDataOnly,
+    activeRealtimeStreams,
     updateSystemConfig,
     updateOfficerProfile,
     toggleReadinessChecklistItem,
@@ -755,6 +759,36 @@ export const AdminConfigView: React.FC = () => {
                 </p>
               </div>
             </div>
+
+            {/* Real-Time Data Publishing Control */}
+            <div className="mt-4 pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-slate-900">
+                  Real-Time Firestore Publishing Mode
+                </p>
+                <p className="text-xs text-slate-600">
+                  {firebaseUser
+                    ? `Active live Firestore listeners (${activeRealtimeStreams.length}): ${activeRealtimeStreams.join(', ')}.`
+                    : 'Sign in with Google or registered credentials to activate real-time multi-device Firestore sync.'}
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={liveDataOnly}
+                  onChange={(e) => {
+                    setLiveDataOnly(e.target.checked);
+                    setSavedNotice(
+                      e.target.checked
+                        ? 'Live Real-Time Mode enabled: synthetic DEMO DATA complaints & escalations are hidden.'
+                        : 'Demo Sandbox + Live Mode restored: seeded demo examples are visible alongside live records.'
+                    );
+                  }}
+                  className="rounded border-slate-300 text-[#0B2A4A] focus:ring-blue-600"
+                />
+                <span>Live Real-Time Data Only (Hide Demo Records)</span>
+              </label>
+            </div>
           </section>
 
           {/* Interactive Auditable Production Launch Checklist */}
@@ -828,11 +862,11 @@ export const AdminConfigView: React.FC = () => {
             </ul>
           </section>
 
-          {/* 9-Collection Firestore Database Schema & RBAC Inventory */}
+          {/* 10-Collection Firestore Database Schema & RBAC Inventory */}
           <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200">
               <h2 className="text-base font-semibold text-slate-900">
-                Firestore Database Collections & Security Rules Inventory (9 Collections)
+                Firestore Database Collections & Security Rules Inventory ({FIRESTORE_SCHEMA_INVENTORY.length} Collections)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Database ID:{' '}
@@ -854,17 +888,19 @@ export const AdminConfigView: React.FC = () => {
                   {FIRESTORE_SCHEMA_INVENTORY.map((col) => {
                     const count = col.path.startsWith('/citizens')
                       ? citizens.length
-                      : col.path.startsWith('/officers')
-                        ? officers.length
-                        : col.path.startsWith('/complaints')
-                          ? complaints.length
-                          : col.path.startsWith('/escalations')
-                            ? escalations.length
-                            : col.path.startsWith('/auditLogs')
-                              ? auditLogs.length
-                              : col.path.startsWith('/notifications')
-                                ? notifications.length
-                                : 1;
+                      : col.path.startsWith('/officerApplications')
+                        ? officerApplications.length
+                        : col.path.startsWith('/officers')
+                          ? officers.length
+                          : col.path.startsWith('/complaints')
+                            ? complaints.length
+                            : col.path.startsWith('/escalations')
+                              ? escalations.length
+                              : col.path.startsWith('/auditLogs')
+                                ? auditLogs.length
+                                : col.path.startsWith('/notifications')
+                                  ? notifications.length
+                                  : 1;
                     return (
                       <tr key={col.path}>
                         <td className="py-3 px-6 font-mono font-medium text-[#0B2A4A] whitespace-nowrap">

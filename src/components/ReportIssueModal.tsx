@@ -17,6 +17,7 @@ import {
   validateEvidenceImageFile,
 } from '../utils/exportAndSecurity';
 import { mergeSpokenTranscript } from '../utils/voiceAccessibility';
+import { extractIndianPincodeFromText } from '../data/jurisdictionDirectory';
 import { VoiceAudioInput } from './VoiceAudioInput';
 import { VoiceDictateFieldButton } from './VoiceDictateFieldButton';
 import { LocationJurisdictionPicker } from './LocationJurisdictionPicker';
@@ -436,24 +437,43 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
             }}
           />
 
-          {/* Street / Landmark Input with inline Voice Dictation */}
+          {/* Street / Landmark Input with inline Voice Dictation & automatic PIN extraction */}
           <div>
             <label htmlFor="issue-locality" className="block text-xs font-medium text-slate-700 mb-1">
-              Street / Locality Landmark *
+              Street / Locality Address *{' '}
+              <span className="font-normal text-slate-500">
+                (including a 6-digit PIN auto-maps District, Mandal &amp; Ward)
+              </span>
             </label>
             <div className="flex items-center gap-2">
               <input
                 id="issue-locality"
                 type="text"
                 value={locality}
-                onChange={(e) => setLocality(e.target.value)}
-                placeholder="e.g., Patamata 2nd Lane, Near Primary School"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLocality(val);
+                  const detectedPin = extractIndianPincodeFromText(val);
+                  if (detectedPin && detectedPin !== pincode) {
+                    setPincode(detectedPin);
+                  }
+                }}
+                placeholder="e.g., Patamata 2nd Lane, Near Primary School, 520010"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
               <VoiceDictateFieldButton
                 language={formLang}
-                fieldLabel="Street or Locality Landmark"
-                onText={(spoken) => setLocality((prev) => mergeSpokenTranscript(prev, spoken))}
+                fieldLabel="Street or Locality Address"
+                onText={(spoken) => {
+                  setLocality((prev) => {
+                    const merged = mergeSpokenTranscript(prev, spoken);
+                    const detectedPin = extractIndianPincodeFromText(merged);
+                    if (detectedPin && detectedPin !== pincode) {
+                      setPincode(detectedPin);
+                    }
+                    return merged;
+                  });
+                }}
                 onInterim={setActiveInterim}
                 onError={setFormError}
               />

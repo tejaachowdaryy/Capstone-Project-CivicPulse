@@ -540,6 +540,29 @@ function mapCloudComplaintDoc(data: Record<string, unknown>): Complaint {
   } as Complaint;
 }
 
+export async function updateOfficerApplicationStatusInCloud(
+  applicationId: string,
+  status: 'Approved' | 'Rejected',
+  reviewedByName: string
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const path = `officerApplications/${applicationId}`;
+  try {
+    const ref = doc(db, 'officerApplications', applicationId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      status,
+      reviewedByName: reviewedByName.slice(0, 120),
+      reviewedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 /**
  * Real-time bounded Firestore listener for authenticated users (respecting RBAC & quota limits).
  */
@@ -563,6 +586,166 @@ export function subscribeToCloudComplaints(
     },
     (error) => {
       onError(error.message || 'Unable to stream live complaints from Firestore.');
+    }
+  );
+}
+
+/**
+ * Real-time listener for active official officers used in live PIN-code authority routing.
+ */
+export function subscribeToCloudOfficers(
+  verifiedRole: VerifiedAuthRole,
+  onData: (officers: OfficerProfile[]) => void,
+  onError: (msg: string) => void
+): Unsubscribe {
+  const q =
+    verifiedRole === 'admin'
+      ? query(collection(db, 'officers'), limit(100))
+      : query(collection(db, 'officers'), where('active', '==', true), limit(100));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          officerId: String(data.officerId ?? d.id),
+          employeeId: String(data.employeeId ?? ''),
+          uid: String(data.uid ?? d.id),
+          fullName: String(data.fullName ?? ''),
+          designation: String(data.designation ?? 'Ward Officer'),
+          department: (data.department as OfficerProfile['department']) ?? 'General Administration',
+          adminLevel: (data.adminLevel as OfficerProfile['adminLevel']) ?? 'ward',
+          pincode: typeof data.pincode === 'string' ? data.pincode : undefined,
+          district: String(data.district ?? ''),
+          municipality: String(data.municipality ?? ''),
+          ward: typeof data.ward === 'string' && data.ward ? data.ward : undefined,
+          privateContact: {
+            email: 'Protected in Firestore /private',
+            mobile: 'Protected in Firestore /private',
+            officePhone: 'Protected in Firestore /private',
+          },
+          active: Boolean(data.active ?? true),
+          isDemoData: Boolean(data.isDemoData ?? false),
+        } satisfies OfficerProfile;
+      });
+      onData(items);
+    },
+    (error) => {
+      onError(error.message || 'Unable to stream active officers from Firestore.');
+    }
+  );
+}
+
+/**
+ * Real-time listener for escalations scoped strictly by verified role.
+ */
+export function subscribeToCloudEscalations(
+  uid: string,
+  verifiedRole: VerifiedAuthRole,
+  onData: (escalations: EscalationRecord[]) => void,
+  onError: (msg: string) => void
+): Unsubscribe {
+  const q =
+    verifiedRole === 'admin' || verifiedRole === 'officer'
+      ? query(collection(db, 'escalations'), limit(50))
+      : query(collection(db, 'escalations'), where('ownerUid', '==', uid), limit(50));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          ...data,
+          createdAt:
+            typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+          receivingOfficerDesignation: String(data.receivingOfficerDesignation ?? 'Senior Officer'),
+        } as EscalationRecord;
+      });
+      onData(items);
+    },
+    (error) => {
+      onError(error.message || 'Unable to stream escalations from Firestore.');
+    }
+  );
+}
+
+/**
+ * Real-time listener for pending/reviewed officer credential applications (Admin only).
+ */
+export function subscribeToCloudOfficerApplications(
+  verifiedRole: VerifiedAuthRole,
+  onData: (applications: OfficerRegistrationRequest[]) => void,
+  onError: (msg: string) => void
+): Unsubscribe {
+  if (verifiedRole !== 'admin') {
+    return () => {};
+  }
+  const q = query(collection(db, 'officerApplications'), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          applicationId: String(data.applicationId ?? d.id),
+          uid: String(data.uid ?? ''),
+          fullName: String(data.fullName ?? ''),
+          employeeId: String(data.employeeId ?? ''),
+          designation: String(data.designation ?? 'Ward Officer'),
+          department: (data.department as OfficerRegistrationRequest['department']) ?? 'General Administration',
+          adminLevel: (data.adminLevel as OfficerRegistrationRequest['adminLevel']) ?? 'ward',
+          pincode: String(data.pincode ?? ''),
+          district: String(data.district ?? ''),
+          municipality: String(data.municipality ?? ''),
+          ward: typeof data.ward === 'string' && data.ward ? data.ward : undefined,
+          email: String(data.email ?? ''),
+          mobile: String(data.mobile ?? ''),
+          officePhone: String(data.officePhone ?? ''),
+          status: (data.status as OfficerRegistrationRequest['status']) ?? 'Pending Verification',
+          submittedAt:
+            typeof data.submittedAt === 'string' ? data.submittedAt : new Date().toISOString(),
+          reviewedByName: typeof data.reviewedByName === 'string' ? data.reviewedByName : undefined,
+          reviewedAt: typeof data.reviewedAt === 'string' ? data.reviewedAt : undefined,
+        } satisfies OfficerRegistrationRequest;
+      });
+      onData(items);
+    },
+    (error) => {
+      onError(error.message || 'Unable to stream officer verification queue.');
+    }
+  );
+}
+
+/**
+ * Real-time listener for shared SLA / ETR governance configuration.
+ */
+export function subscribeToCloudSystemConfig(
+  onData: (partial: Partial<SystemConfig> & { readinessChecklist?: ReadinessChecklistItem[] }) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'systemConfig', 'default'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
+      const slaTargets = data.slaTargets as
+        | { responseHours?: SystemConfig['slaResponseHours']; resolutionHours?: SystemConfig['slaResolutionHours'] }
+        | undefined;
+      onData({
+        etrBaselinesDays: (data.etrBaselines as SystemConfig['etrBaselinesDays']) ?? undefined,
+        slaResponseHours: slaTargets?.responseHours,
+        slaResolutionHours: slaTargets?.resolutionHours,
+        departmentResources: (data.departmentResources as SystemConfig['departmentResources']) ?? undefined,
+        escalationRules: (data.escalationRules as SystemConfig['escalationRules']) ?? undefined,
+        notifications: (data.notifications as SystemConfig['notifications']) ?? undefined,
+        readinessChecklist: Array.isArray(data.readinessChecklist)
+          ? (data.readinessChecklist as ReadinessChecklistItem[])
+          : undefined,
+      });
+    },
+    () => {
+      // Optional config doc may not exist until first admin save
     }
   );
 }

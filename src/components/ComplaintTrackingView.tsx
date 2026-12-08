@@ -364,6 +364,9 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
             </p>
             <p className="text-xs text-slate-500 mt-0.5">
               {complaint.ward}, {complaint.municipality}
+              {complaint.pincode ? (
+                <span className="ml-1.5 font-mono text-[#0B2A4A]">· PIN {complaint.pincode}</span>
+              ) : null}
             </p>
           </div>
           <div>
