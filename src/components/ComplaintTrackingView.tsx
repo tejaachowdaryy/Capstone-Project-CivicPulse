@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   ArrowUpRight,
   RotateCcw,
+  Printer,
 } from 'lucide-react';
 import type { Complaint } from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
@@ -101,23 +102,41 @@ export const ComplaintTrackingView: React.FC<Props> = ({ complaint, onBack }) =>
 
   return (
     <div className="space-y-6">
+      {/* Print-only Official Receipt Banner */}
+      <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-4">
+        <p className="text-xs font-mono uppercase tracking-wider text-slate-600">
+          CivicPulse — Official Public Grievance Acknowledgement Receipt
+        </p>
+        <p className="text-sm font-semibold text-slate-900 mt-1">
+          Reference: {complaint.complaintId} · Generated {formatCivicDate(new Date().toISOString(), true)}
+        </p>
+      </div>
+
       {/* Top Return & Actions Row */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 no-print">
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap"
+          className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 hover:text-[#0B2A4A] transition-colors whitespace-nowrap min-h-[40px]"
         >
           <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-          Back to Complaint List
+          Back to Grievance List
         </button>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap min-h-[40px]"
+          >
+            <Printer className="w-4 h-4" aria-hidden="true" />
+            Print Official Receipt
+          </button>
           {complaint.status !== 'Resolved' && complaint.status !== 'Closed' && (
             <button
               type="button"
               onClick={() => setShowEscalateForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-amber-800 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-amber-800 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 transition-colors whitespace-nowrap min-h-[40px]"
             >
               <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
               {t(language, 'requestEscalation')}

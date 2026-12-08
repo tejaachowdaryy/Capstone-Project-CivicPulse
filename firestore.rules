@@ -182,8 +182,9 @@ service cloud.firestore {
 
     function isValidSystemConfig(data) {
       return data.keys().hasAll(['configId', 'updatedByUid', 'updatedAt']) &&
-        data.keys().hasOnly(['configId', 'etrBaselines', 'slaTargets', 'departmentResources', 'escalationRules', 'notifications', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['configId', 'etrBaselines', 'slaTargets', 'departmentResources', 'escalationRules', 'notifications', 'readinessChecklist', 'updatedByUid', 'updatedAt']) &&
         isValidId(data.configId) &&
+        (!('readinessChecklist' in data) || (data.readinessChecklist is list && data.readinessChecklist.size() <= 30)) &&
         data.updatedByUid == request.auth.uid &&
         data.updatedAt == request.time;
     }

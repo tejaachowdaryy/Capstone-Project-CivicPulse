@@ -189,9 +189,9 @@ export const CitizenPortalView: React.FC<Props> = ({ onSelectComplaint, onOpenRe
             <button
               type="button"
               onClick={onOpenReportModal}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800"
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66]"
             >
-              Report First Issue
+              File First Grievance
             </button>
           </div>
         ) : (

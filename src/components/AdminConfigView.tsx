@@ -1,8 +1,21 @@
-import React, { useState } from 'react';
-import { Check, Lock } from 'lucide-react';
-import type { ComplaintCategory, Department, OfficerProfile, Severity, SystemConfig } from '../types/civic';
+import React, { useEffect, useState } from 'react';
+import { Check, CheckSquare, Database, Download, Lock, ShieldCheck, Square } from 'lucide-react';
+import type {
+  ComplaintCategory,
+  Department,
+  OfficerProfile,
+  ServerHealthStatus,
+  Severity,
+  SystemConfig,
+} from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
 import { formatCivicDate } from '../engines/etrEngine';
+import { FIREBASE_PROJECT_META } from '../lib/firebase';
+import {
+  buildAuditLogsCsv,
+  downloadTextFile,
+  FIRESTORE_SCHEMA_INVENTORY,
+} from '../utils/exportAndSecurity';
 
 const CATEGORIES: ComplaintCategory[] = ['Road', 'Water', 'Sanitation', 'Waste'];
 const SEVERITIES: Severity[] = ['Low', 'Medium', 'High', 'Critical'];
@@ -18,18 +31,44 @@ export const AdminConfigView: React.FC = () => {
     viewerRole,
     config,
     officers,
+    citizens,
+    complaints,
+    escalations,
     auditLogs,
+    notifications,
+    readinessChecklist,
+    firebaseUser,
+    verifiedRole,
+    firestoreOnline,
     updateSystemConfig,
     updateOfficerProfile,
+    toggleReadinessChecklistItem,
   } = useCivicStore();
 
   const [draft, setDraft] = useState<SystemConfig>(config);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'etr_sla' | 'resources' | 'escalation' | 'officers' | 'audit'
+    'etr_sla' | 'resources' | 'escalation' | 'officers' | 'readiness' | 'audit'
   >('etr_sla');
+  const [serverHealth, setServerHealth] = useState<ServerHealthStatus | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setServerHealth(data as ServerHealthStatus);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const isAdmin = viewerRole === 'admin';
+  const verifiedChecklistCount = readinessChecklist.filter((c) => c.completed).length;
+  const genuineComplaintCount = complaints.filter((c) => !c.isDemoData).length;
+  const demoComplaintCount = complaints.filter((c) => c.isDemoData).length;
 
   const handleSaveBaselines = () => {
     updateSystemConfig(
@@ -97,12 +136,16 @@ export const AdminConfigView: React.FC = () => {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md w-full sm:w-fit overflow-x-auto">
           {[
             { id: 'etr_sla', label: 'ETR Baselines & SLA' },
             { id: 'resources', label: 'Workload & Resources' },
             { id: 'escalation', label: 'Escalation & Alerts' },
             { id: 'officers', label: 'Officer Roster' },
+            {
+              id: 'readiness',
+              label: `Production & Database (${verifiedChecklistCount}/${readinessChecklist.length})`,
+            },
             { id: 'audit', label: `Audit Log (${auditLogs.length})` },
           ].map((t) => (
             <button
@@ -112,9 +155,9 @@ export const AdminConfigView: React.FC = () => {
                 setActiveTab(t.id as typeof activeTab);
                 setSavedNotice(null);
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap min-h-[36px] ${
                 activeTab === t.id
-                  ? 'bg-white text-slate-900 shadow-xs'
+                  ? 'bg-white text-[#0B2A4A] font-semibold shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -254,7 +297,7 @@ export const AdminConfigView: React.FC = () => {
               type="button"
               disabled={!isAdmin}
               onClick={handleSaveBaselines}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] disabled:opacity-50"
             >
               Save ETR Baselines & SLA Targets
             </button>
@@ -450,7 +493,7 @@ export const AdminConfigView: React.FC = () => {
               type="button"
               disabled={!isAdmin}
               onClick={handleSaveResources}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] disabled:opacity-50"
             >
               Save Resources & Recalculate Open ETRs
             </button>
@@ -562,7 +605,7 @@ export const AdminConfigView: React.FC = () => {
               type="button"
               disabled={!isAdmin}
               onClick={handleSaveEscalationRules}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50"
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] disabled:opacity-50"
             >
               Save Escalation & Notification Rules
             </button>
@@ -607,16 +650,268 @@ export const AdminConfigView: React.FC = () => {
         </section>
       )}
 
-      {/* TAB 5: Immutable Configuration Audit Log */}
+      {/* TAB 5: Production Readiness Checklists & Database Governance */}
+      {activeTab === 'readiness' && (
+        <div className="space-y-6">
+          {/* Live Runtime Infrastructure & Security Posture */}
+          <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Live Production Infrastructure & Security Verification
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Verified directly against the provisioned Firestore database, Firebase Auth
+                  session, and server API hardening rules.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const report = {
+                    portal: 'CivicPulse',
+                    exportedAt: new Date().toISOString(),
+                    firebase: {
+                      projectId: FIREBASE_PROJECT_META.projectId,
+                      databaseId: FIREBASE_PROJECT_META.databaseId,
+                      reachable: firestoreOnline,
+                    },
+                    authentication: {
+                      signedIn: Boolean(firebaseUser),
+                      verifiedRole: verifiedRole ?? 'unauthenticated',
+                    },
+                    serverHealth,
+                    recordCounts: {
+                      genuineComplaints: genuineComplaintCount,
+                      demoComplaints: demoComplaintCount,
+                      escalations: escalations.length,
+                      officers: officers.length,
+                      citizens: citizens.length,
+                      auditLogs: auditLogs.length,
+                    },
+                    readinessChecklist,
+                  };
+                  downloadTextFile(
+                    `civicpulse-readiness-report-${new Date().toISOString().slice(0, 10)}.json`,
+                    JSON.stringify(report, null, 2),
+                    'application/json'
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Export Readiness Report (JSON)
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4 border-t border-slate-200 text-xs">
+              <div className="space-y-1">
+                <p className="text-slate-500 flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-[#0B2A4A]" aria-hidden="true" />
+                  Firestore Database
+                </p>
+                <p className="text-sm font-semibold text-slate-900">
+                  {firestoreOnline ? 'Connected & Rules Deployed' : 'Offline Fallback'}
+                </p>
+                <p className="font-mono text-[11px] text-slate-500 truncate">
+                  {FIREBASE_PROJECT_META.projectId}
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <p className="text-slate-500 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#0B2A4A]" aria-hidden="true" />
+                  Authentication & RBAC
+                </p>
+                <p className="text-sm font-semibold text-slate-900">
+                  {firebaseUser
+                    ? `Verified (${verifiedRole ?? 'citizen'})`
+                    : 'Google Auth Ready (Demo Mode)'}
+                </p>
+                <p className="font-mono text-[11px] text-slate-500 truncate">
+                  {firebaseUser?.email ?? 'Sign in via Header > Sign In'}
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <p className="text-slate-500">Backend API Security</p>
+                <p className="text-sm font-semibold text-slate-900">
+                  {serverHealth?.securityHeadersEnabled
+                    ? `Headers + ${serverHealth.rateLimitPerMinute}/min Limit`
+                    : 'Checking /api/health'}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Triage Key: {serverHealth?.aiConfigured ? 'Configured on server' : 'Optional secret'}
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <p className="text-slate-500">Genuine vs Demo Isolation</p>
+                <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {genuineComplaintCount} Genuine · {demoComplaintCount} Demo
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Demo records excluded from ETR history
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Interactive Auditable Production Launch Checklist */}
+          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Production Deployment & Governance Checklist
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Every verification toggle is recorded in the immutable Audit Log and persisted to
+                  system configuration.
+                </p>
+              </div>
+              <p className="text-sm font-mono font-semibold text-[#0B2A4A] tabular-nums">
+                {verifiedChecklistCount} / {readinessChecklist.length} Verified
+              </p>
+            </div>
+
+            <ul className="divide-y divide-slate-200">
+              {readinessChecklist.map((item) => (
+                <li key={item.id} className="px-6 py-4 flex items-start justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <button
+                      type="button"
+                      disabled={!isAdmin}
+                      onClick={() => {
+                        toggleReadinessChecklistItem(item.id);
+                        setSavedNotice(
+                          `Checklist item "${item.title}" marked ${
+                            !item.completed ? 'Verified' : 'Pending'
+                          } and logged to Audit Trail.`
+                        );
+                      }}
+                      aria-label={`${item.completed ? 'Uncheck' : 'Verify'} ${item.title}`}
+                      className="mt-0.5 text-[#0B2A4A] disabled:opacity-50 shrink-0 min-h-[28px] min-w-[28px] flex items-center justify-center"
+                    >
+                      {item.completed ? (
+                        <CheckSquare className="w-5 h-5 text-emerald-700" aria-hidden="true" />
+                      ) : (
+                        <Square className="w-5 h-5 text-slate-400" aria-hidden="true" />
+                      )}
+                    </button>
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs text-slate-500">{item.category}</p>
+                      <p
+                        className={`text-sm font-medium ${
+                          item.completed ? 'text-slate-900' : 'text-slate-800'
+                        }`}
+                      >
+                        {item.title}
+                      </p>
+                      <p className="text-xs text-slate-600">{item.detail}</p>
+                      {item.completed && item.verifiedBy && (
+                        <p className="text-[11px] font-mono text-emerald-700 pt-0.5">
+                          Verified by {item.verifiedBy}
+                          {item.verifiedAt ? ` on ${formatCivicDate(item.verifiedAt, true)}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={`text-xs font-medium shrink-0 ${
+                      item.completed ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {item.completed ? 'Verified' : 'Pending'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {/* 9-Collection Firestore Database Schema & RBAC Inventory */}
+          <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200">
+              <h2 className="text-base font-semibold text-slate-900">
+                Firestore Database Collections & Security Rules Inventory (9 Collections)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Database ID:{' '}
+                <span className="font-mono text-slate-700">{FIREBASE_PROJECT_META.databaseId}</span>{' '}
+                · Split-collection PII isolation and default-deny rules enforced.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+                    <th className="py-2.5 px-6 font-medium">Collection Path</th>
+                    <th className="py-2.5 px-4 font-medium">Purpose</th>
+                    <th className="py-2.5 px-4 font-medium">Firestore Rule Policy</th>
+                    <th className="py-2.5 px-6 font-medium text-right">Records</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {FIRESTORE_SCHEMA_INVENTORY.map((col) => {
+                    const count = col.path.startsWith('/citizens')
+                      ? citizens.length
+                      : col.path.startsWith('/officers')
+                        ? officers.length
+                        : col.path.startsWith('/complaints')
+                          ? complaints.length
+                          : col.path.startsWith('/escalations')
+                            ? escalations.length
+                            : col.path.startsWith('/auditLogs')
+                              ? auditLogs.length
+                              : col.path.startsWith('/notifications')
+                                ? notifications.length
+                                : 1;
+                    return (
+                      <tr key={col.path}>
+                        <td className="py-3 px-6 font-mono font-medium text-[#0B2A4A] whitespace-nowrap">
+                          {col.path}
+                        </td>
+                        <td className="py-3 px-4 text-slate-700">{col.purpose}</td>
+                        <td className="py-3 px-4 text-slate-600">{col.accessPolicy}</td>
+                        <td className="py-3 px-6 font-mono tabular-nums text-right text-slate-800">
+                          {count}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 6: Immutable Configuration Audit Log */}
       {activeTab === 'audit' && (
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200">
-            <h2 className="text-base font-semibold text-slate-900">
-              Governance Configuration Audit Log
-            </h2>
-            <p className="text-xs text-slate-500">
-              Append-only trail of every administrator configuration, SLA, ETR, and officer change.
-            </p>
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Governance Configuration Audit Log
+              </h2>
+              <p className="text-xs text-slate-500">
+                Append-only trail of every administrator configuration, SLA, ETR, checklist, and
+                officer change.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  `civicpulse-audit-log-${new Date().toISOString().slice(0, 10)}.csv`,
+                  buildAuditLogsCsv(auditLogs),
+                  'text/csv;charset=utf-8'
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Export Audit CSV
+            </button>
           </div>
           <ul className="divide-y divide-slate-200">
             {auditLogs.map((log) => (

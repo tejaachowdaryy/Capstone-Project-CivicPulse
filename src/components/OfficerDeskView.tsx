@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Download,
   Eye,
   Play,
   RefreshCw,
@@ -14,6 +15,7 @@ import { useCivicStore } from '../context/CivicStore';
 import { formatCivicDate, formatRemainingTime } from '../engines/etrEngine';
 import { getAdminLevelLabel } from '../engines/escalationEngine';
 import { detectEarlyWarningSurges } from '../engines/priorityAndSurgeEngine';
+import { buildComplaintsCsv, downloadTextFile } from '../utils/exportAndSecurity';
 
 interface Props {
   onSelectComplaint: (complaintId: string) => void;
@@ -177,6 +179,20 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint }) => {
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               Run SLA Breach Check
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  `civicpulse-grievances-${new Date().toISOString().slice(0, 10)}.csv`,
+                  buildComplaintsCsv(rankedComplaints),
+                  'text/csv;charset=utf-8'
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Export Queue (CSV)
             </button>
           </div>
         </div>

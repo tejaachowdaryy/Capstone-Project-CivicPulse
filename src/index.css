@@ -5,13 +5,28 @@
     --font-display: 'Plus Jakarta Sans', 'Noto Sans Telugu', system-ui, sans-serif;
     --font-body: 'Public Sans', 'Noto Sans Telugu', system-ui, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --civic-navy: #0b2a4a;
+    --civic-navy-hover: #133b66;
+    --civic-canvas: #f5f7fa;
+  }
+
+  html[data-font-scale="sm"] {
+    font-size: 14px;
+  }
+
+  html[data-font-scale="md"] {
+    font-size: 16px;
+  }
+
+  html[data-font-scale="lg"] {
+    font-size: 18px;
   }
 
   body {
     font-family: var(--font-body);
-    background-color: #f8fafc;
+    background-color: var(--civic-canvas);
     color: #0f172a;
-    font-size: 15px;
+    font-size: 0.9375rem;
     line-height: 1.55;
   }
 
@@ -29,6 +44,24 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+  }
+  main {
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

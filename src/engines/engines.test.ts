@@ -26,6 +26,14 @@ import type {
   OfficerProfile,
   SystemConfig,
 } from '../types/civic';
+import {
+  buildComplaintsCsv,
+  DEFAULT_READINESS_CHECKLIST,
+  escapeCsvCell,
+  FIRESTORE_SCHEMA_INVENTORY,
+  sanitizePhotoUrlsForFirestore,
+  validateEvidenceImageFile,
+} from '../utils/exportAndSecurity';
 
 const baseConfig: SystemConfig = {
   configId: 'default',
@@ -449,4 +457,34 @@ test('Department routing, priority scoring, surge detection, and escalation dash
   assert.equal(metrics.totalEscalatedComplaints, 1);
   assert.equal(metrics.acknowledgedEscalations, 1);
   assert.equal(metrics.averageAckHours, 2);
+});
+
+test('Production security helpers neutralize CSV formulas, validate uploads, and sanitize Firestore URLs', () => {
+  // Formula injection protection
+  assert.equal(escapeCsvCell('=CMD|"/C calc"!A0'), '"\'=CMD|""/C calc""!A0"');
+  assert.equal(escapeCsvCell('+1-800-555'), '"\'+1-800-555"');
+  assert.equal(escapeCsvCell('Normal text'), '"Normal text"');
+
+  const csv = buildComplaintsCsv([makeComplaint({ title: '=HYPERLINK("http://evil")' })]);
+  assert.ok(csv.includes('Complaint ID'));
+  assert.ok(!csv.includes(',"=HYPERLINK'));
+
+  // File upload MIME & size guard
+  assert.equal(validateEvidenceImageFile({ type: 'image/jpeg', size: 1024 }).valid, true);
+  assert.equal(validateEvidenceImageFile({ type: 'image/svg+xml', size: 500 }).valid, false);
+  assert.equal(validateEvidenceImageFile({ type: 'image/png', size: 5 * 1024 * 1024 }).valid, false);
+
+  // Firestore photo URL sanitization blocks base64 blobs and javascript: URLs
+  const sanitized = sanitizePhotoUrlsForFirestore([
+    '/src/assets/images/evidence_water_leak.jpg',
+    'https://storage.googleapis.com/civicpulse/photo1.jpg',
+    'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD',
+    'javascript:alert(1)',
+  ]);
+  assert.equal(sanitized.length, 2);
+  assert.ok(sanitized.every((u) => !u.startsWith('data:') && !u.startsWith('javascript:')));
+
+  // Readiness checklist and 9-collection schema inventory integrity
+  assert.equal(FIRESTORE_SCHEMA_INVENTORY.length, 9);
+  assert.ok(DEFAULT_READINESS_CHECKLIST.length >= 10);
 });

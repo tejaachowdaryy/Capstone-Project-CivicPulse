@@ -9,6 +9,7 @@ import type {
 } from '../types/civic';
 import { useCivicStore } from '../context/CivicStore';
 import { routeDepartmentForCategory } from '../engines/priorityAndSurgeEngine';
+import { validateEvidenceImageFile } from '../utils/exportAndSecurity';
 
 interface Props {
   open: boolean;
@@ -48,6 +49,13 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const validation = validateEvidenceImageFile(file);
+    if (!validation.valid) {
+      setFormError(validation.error || 'Unsupported file.');
+      e.target.value = '';
+      return;
+    }
+    setFormError(null);
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
@@ -234,11 +242,11 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
             />
           </div>
 
-          {/* Gemini AI Triage Engine Trigger */}
+          {/* Automated Triage Trigger */}
           <div className="bg-slate-50 border border-slate-200 rounded-md p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className="text-sm font-semibold text-slate-900">Gemini AI Triage Engine</p>
+                <p className="text-sm font-semibold text-slate-900">Automated Grievance Triage</p>
                 <p className="text-xs text-slate-600">
                   Classifies category, severity, public safety risk, department routing, and bilingual explainability.
                 </p>
@@ -247,10 +255,10 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
                 type="button"
                 onClick={handleRunGeminiTriage}
                 disabled={aiLoading}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-60 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] disabled:opacity-60 transition-colors whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                {aiLoading ? 'Analyzing with Gemini...' : 'Analyze with Gemini AI'}
+                {aiLoading ? 'Analyzing Grievance...' : 'Run Automated Triage'}
               </button>
             </div>
 
@@ -263,7 +271,7 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
             {aiResult && (
               <div className="pt-2 border-t border-slate-200 space-y-1.5 text-xs">
                 <p className="text-slate-800">
-                  <strong>Gemini AI Assessment:</strong> {aiResult.category} ·{' '}
+                  <strong>Triage Assessment:</strong> {aiResult.category} ·{' '}
                   <span className="font-semibold">{aiResult.severity}</span> · Routed to{' '}
                   <strong>{aiResult.department}</strong> (Confidence: {aiResult.confidenceLabel})
                 </p>
@@ -431,9 +439,9 @@ export const ReportIssueModal: React.FC<Props> = ({ open, onClose, onCreated }) 
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors"
+              className="px-5 py-2.5 text-sm font-medium text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] transition-colors"
             >
-              Submit Complaint
+              Submit Official Grievance
             </button>
           </div>
         </form>

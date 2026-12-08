@@ -14,8 +14,10 @@ import type {
   EscalationRecord,
   Language,
   OfficerProfile,
+  ReadinessChecklistItem,
   Severity,
   SystemConfig,
+  VerifiedAuthRole,
   ViewerRole,
 } from '../types/civic';
 import {
@@ -29,7 +31,6 @@ import { calculateDynamicEtr, computeSlaDeadlines } from '../engines/etrEngine';
 import {
   createEscalationRecord,
   evaluateAutoEscalation,
-  findReceivingOfficer,
   getNextEscalationLevel,
 } from '../engines/escalationEngine';
 import {
@@ -38,17 +39,23 @@ import {
   routeDepartmentForCategory,
 } from '../engines/priorityAndSurgeEngine';
 import {
-  fetchUserCloudComplaints,
-  persistComplaintToCloud,
+  acknowledgeEscalationInCloud,
+  createComplaintInCloud,
+  createEscalationInCloud,
   persistConfigAndAuditToCloud,
-  persistEscalationToCloud,
+  persistOfficerToCloud,
+  resolveVerifiedRole,
   signInWithGoogle,
   signOutUser,
   subscribeToAuth,
+  subscribeToCloudComplaints,
   testConnection,
+  updateComplaintInCloud,
+  upsertCitizenProfileInCloud,
 } from '../lib/firebase';
+import { DEFAULT_READINESS_CHECKLIST } from '../utils/exportAndSecurity';
 
-const STORAGE_KEY = 'civicpulse_state_v1';
+const STORAGE_KEY = 'civicpulse_state_v2';
 
 interface PersistedState {
   citizens: CitizenProfile[];
@@ -58,6 +65,7 @@ interface PersistedState {
   config: SystemConfig;
   auditLogs: AuditLogEntry[];
   notifications: AppNotification[];
+  readinessChecklist: ReadinessChecklistItem[];
 }
 
 export interface SubmitComplaintInput {
@@ -91,7 +99,10 @@ interface CivicContextValue {
   config: SystemConfig;
   auditLogs: AuditLogEntry[];
   notifications: AppNotification[];
+  readinessChecklist: ReadinessChecklistItem[];
   firebaseUser: User | null;
+  verifiedRole: VerifiedAuthRole | null;
+  firestoreOnline: boolean;
   authReady: boolean;
   cloudError: string | null;
   handleGoogleSignIn: () => Promise<void>;
@@ -117,6 +128,7 @@ interface CivicContextValue {
   runAutoEscalationSweep: () => number;
   updateSystemConfig: (nextConfig: SystemConfig, section: string, summary: string, prevSummary?: string, newSummary?: string) => void;
   updateOfficerProfile: (officer: OfficerProfile) => void;
+  toggleReadinessChecklistItem: (itemId: string) => void;
   markNotificationRead: (notificationId: string) => void;
   resetDemoData: () => void;
 }
@@ -127,9 +139,21 @@ function loadInitialState(): PersistedState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as PersistedState;
+      const parsed = JSON.parse(raw) as Partial<PersistedState>;
       if (parsed && Array.isArray(parsed.complaints) && parsed.config) {
-        return parsed;
+        return {
+          citizens: parsed.citizens ?? DEMO_CITIZENS,
+          officers: parsed.officers ?? DEMO_OFFICERS,
+          complaints: parsed.complaints,
+          escalations: parsed.escalations ?? [],
+          config: parsed.config,
+          auditLogs: parsed.auditLogs ?? [],
+          notifications: parsed.notifications ?? [],
+          readinessChecklist:
+            Array.isArray(parsed.readinessChecklist) && parsed.readinessChecklist.length > 0
+              ? parsed.readinessChecklist
+              : DEFAULT_READINESS_CHECKLIST,
+        };
       }
     }
   } catch {
@@ -144,6 +168,7 @@ function loadInitialState(): PersistedState {
     config: INITIAL_SYSTEM_CONFIG,
     auditLogs: seed.auditLogs,
     notifications: seed.notifications,
+    readinessChecklist: DEFAULT_READINESS_CHECKLIST,
   };
 }
 
@@ -154,6 +179,8 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeCitizenId, setActiveCitizenId] = useState<string>(DEMO_CITIZENS[0].citizenId);
   const [activeOfficerId, setActiveOfficerId] = useState<string>(DEMO_OFFICERS[0].officerId);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [verifiedRole, setVerifiedRole] = useState<VerifiedAuthRole | null>(null);
+  const [firestoreOnline, setFirestoreOnline] = useState<boolean>(false);
   const [authReady, setAuthReady] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
 
@@ -166,29 +193,66 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [state]);
 
   useEffect(() => {
-    testConnection().catch(() => {});
-    const unsub = subscribeToAuth(async (user) => {
+    let unsubCloud: (() => void) | null = null;
+
+    testConnection()
+      .then((ok) => setFirestoreOnline(ok))
+      .catch(() => setFirestoreOnline(false));
+
+    const unsubAuth = subscribeToAuth(async (user) => {
+      if (unsubCloud) {
+        unsubCloud();
+        unsubCloud = null;
+      }
+
       setFirebaseUser(user);
       setAuthReady(true);
-      if (user) {
-        try {
-          const cloudComplaints = await fetchUserCloudComplaints(user.uid);
-          if (cloudComplaints.length > 0) {
-            setState((prev) => {
-              const existingIds = new Set(prev.complaints.map((c) => c.complaintId));
-              const merged = [
-                ...cloudComplaints.filter((c) => !existingIds.has(c.complaintId)),
-                ...prev.complaints,
-              ];
-              return { ...prev, complaints: merged };
-            });
-          }
-        } catch (err) {
-          setCloudError(err instanceof Error ? err.message : 'Unable to sync cloud records');
+
+      if (!user) {
+        setVerifiedRole(null);
+        return;
+      }
+
+      try {
+        const resolved = await resolveVerifiedRole(user);
+        setVerifiedRole(resolved);
+        if (resolved === 'admin') {
+          setViewerRole('admin');
+        } else if (resolved === 'officer') {
+          setViewerRole('ward_officer');
+        } else {
+          setViewerRole('citizen');
         }
+
+        await upsertCitizenProfileInCloud(user, {
+          district: DEMO_CITIZENS[0].district,
+          municipality: DEMO_CITIZENS[0].municipality,
+          ward: DEMO_CITIZENS[0].ward,
+          preferredLanguage: 'en',
+        }).catch(() => {});
+
+        unsubCloud = subscribeToCloudComplaints(
+          user.uid,
+          resolved,
+          (cloudComplaints) => {
+            if (cloudComplaints.length === 0) return;
+            setState((prev) => {
+              const cloudById = new Map(cloudComplaints.map((c) => [c.complaintId, c]));
+              const keptLocal = prev.complaints.filter((c) => !cloudById.has(c.complaintId));
+              return { ...prev, complaints: [...cloudComplaints, ...keptLocal] };
+            });
+          },
+          (msg) => setCloudError(msg)
+        );
+      } catch (err) {
+        setCloudError(err instanceof Error ? err.message : 'Unable to sync cloud records');
       }
     });
-    return unsub;
+
+    return () => {
+      if (unsubCloud) unsubCloud();
+      unsubAuth();
+    };
   }, []);
 
   // Automatically pick matching officer persona when switching officer role
@@ -379,10 +443,10 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         id: `TL-${Date.now()}-2`,
         timestamp: nowIso,
         type: 'ai_triage',
-        title: 'Gemini AI Triage & Department Routing',
+        title: 'Automated Grievance Triage & Department Routing',
         description: `${input.aiTriage.explainabilitySummary} Routed to ${department}.`,
-        actorName: 'CivicPulse AI Engine',
-        actorRole: 'AI Triage',
+        actorName: 'CivicPulse Triage Engine',
+        actorRole: 'Automated Triage',
       });
     }
 
@@ -529,11 +593,11 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
 
     if (firebaseUser) {
-      persistComplaintToCloud(createdComplaint).catch((err) =>
+      createComplaintInCloud(createdComplaint).catch((err) =>
         setCloudError(err instanceof Error ? err.message : 'Cloud write error')
       );
       newEscalations.forEach((esc) => {
-        persistEscalationToCloud(esc).catch(() => {});
+        createEscalationInCloud(esc).catch(() => {});
       });
     }
 
@@ -583,7 +647,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           'Complaint Accepted',
           now
         );
-        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        if (firebaseUser) updateComplaintInCloud(next, true).catch(() => {});
         return next;
       });
 
@@ -662,7 +726,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           'Officer Assignment',
           now
         );
-        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        if (firebaseUser) updateComplaintInCloud(next, true).catch(() => {});
         return next;
       });
 
@@ -810,7 +874,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           });
         }
 
-        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        if (firebaseUser) updateComplaintInCloud(next, true).catch(() => {});
         return next;
       });
 
@@ -902,11 +966,11 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           'Manual Escalation',
           now
         );
-        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        if (firebaseUser) updateComplaintInCloud(next, true).catch(() => {});
         return next;
       });
 
-      if (firebaseUser) persistEscalationToCloud(escRec).catch(() => {});
+      if (firebaseUser) createEscalationInCloud(escRec).catch(() => {});
 
       const notif: AppNotification = {
         notificationId: `NOTIF-${Date.now()}`,
@@ -991,11 +1055,11 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           'Citizen Escalation Request',
           now
         );
-        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        if (firebaseUser) updateComplaintInCloud(next, false).catch(() => {});
         return next;
       });
 
-      if (firebaseUser) persistEscalationToCloud(escRec).catch(() => {});
+      if (firebaseUser) createEscalationInCloud(escRec).catch(() => {});
 
       const notif: AppNotification = {
         notificationId: `NOTIF-${Date.now()}`,
@@ -1026,19 +1090,20 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const targetEsc = prev.escalations.find((e) => e.escalationId === escalationId);
       if (!targetEsc) return prev;
 
-      const updatedEscalations = prev.escalations.map((e) =>
-        e.escalationId === escalationId
-          ? {
-              ...e,
-              status: 'Acknowledged' as const,
-              acknowledgedAt: nowIso,
-              receivingOfficerName: actor.name,
-              receivingOfficerDesignation: actor.role,
-              currentAction:
-                actionNote.trim() || `Acknowledged and ownership assumed by ${actor.name}.`,
-            }
-          : e
-      );
+      const updatedEscalations = prev.escalations.map((e) => {
+        if (e.escalationId !== escalationId) return e;
+        const updatedEsc = {
+          ...e,
+          status: 'Acknowledged' as const,
+          acknowledgedAt: nowIso,
+          receivingOfficerName: actor.name,
+          receivingOfficerDesignation: actor.role,
+          currentAction:
+            actionNote.trim() || `Acknowledged and ownership assumed by ${actor.name}.`,
+        };
+        if (firebaseUser) acknowledgeEscalationInCloud(updatedEsc).catch(() => {});
+        return updatedEsc;
+      });
 
       const updatedComplaints = prev.complaints.map((c) => {
         if (c.complaintId !== targetEsc.complaintId) return c;
@@ -1117,7 +1182,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             },
           ],
         };
-        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        if (firebaseUser) updateComplaintInCloud(next, false).catch(() => {});
         return next;
       }),
     }));
@@ -1158,7 +1223,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           'Issue Reopened',
           now
         );
-        if (firebaseUser) persistComplaintToCloud(next).catch(() => {});
+        if (firebaseUser) updateComplaintInCloud(next, false).catch(() => {});
         return next;
       }),
     }));
@@ -1311,7 +1376,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     if (firebaseUser) {
-      persistConfigAndAuditToCloud(stampedConfig, auditEntry).catch(() => {});
+      persistConfigAndAuditToCloud(stampedConfig, auditEntry, state.readinessChecklist).catch(() => {});
     }
   };
 
@@ -1354,10 +1419,53 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           : c
       );
 
+      if (firebaseUser && verifiedRole === 'admin') {
+        persistOfficerToCloud(updatedOfficer).catch(() => {});
+      }
+
       return {
         ...prev,
         officers: nextOfficers,
         complaints: syncedComplaints,
+        auditLogs: [auditEntry, ...prev.auditLogs],
+      };
+    });
+  };
+
+  const toggleReadinessChecklistItem = (itemId: string) => {
+    const actor = getCurrentActor();
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const target = prev.readinessChecklist.find((item) => item.id === itemId);
+      if (!target) return prev;
+      const nextCompleted = !target.completed;
+      const nextChecklist = prev.readinessChecklist.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              completed: nextCompleted,
+              verifiedBy: nextCompleted ? actor.name : undefined,
+              verifiedAt: nextCompleted ? nowIso : undefined,
+            }
+          : item
+      );
+      const auditEntry: AuditLogEntry = {
+        logId: `AUD-${Date.now().toString(36).toUpperCase()}`,
+        timestamp: nowIso,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorRole: actor.role,
+        section: 'Production Readiness Checklist',
+        summary: `${nextCompleted ? 'Verified' : 'Reopened'} checklist item: ${target.title}`,
+        previousValue: target.completed ? 'Verified' : 'Pending',
+        newValue: nextCompleted ? 'Verified' : 'Pending',
+      };
+      if (firebaseUser && verifiedRole === 'admin') {
+        persistConfigAndAuditToCloud(prev.config, auditEntry, nextChecklist).catch(() => {});
+      }
+      return {
+        ...prev,
+        readinessChecklist: nextChecklist,
         auditLogs: [auditEntry, ...prev.auditLogs],
       };
     });
@@ -1382,6 +1490,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       config: INITIAL_SYSTEM_CONFIG,
       auditLogs: seed.auditLogs,
       notifications: seed.notifications,
+      readinessChecklist: DEFAULT_READINESS_CHECKLIST,
     };
     setState(fresh);
     try {
@@ -1423,7 +1532,10 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         config: state.config,
         auditLogs: state.auditLogs,
         notifications: state.notifications,
+        readinessChecklist: state.readinessChecklist,
         firebaseUser,
+        verifiedRole,
+        firestoreOnline,
         authReady,
         cloudError,
         handleGoogleSignIn,
@@ -1440,6 +1552,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         runAutoEscalationSweep,
         updateSystemConfig,
         updateOfficerProfile,
+        toggleReadinessChecklistItem,
         markNotificationRead,
         resetDemoData,
       }}

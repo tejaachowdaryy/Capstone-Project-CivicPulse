@@ -9,8 +9,46 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
+const RATE_LIMIT_PER_MINUTE = 20;
+const RATE_WINDOW_MS = 60 * 1000;
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_IMAGE_BASE64_CHARS = 5_500_000; // ~4 MB raw binary
 
-app.use(express.json({ limit: '10mb' }));
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Production security headers (iframe-compatible: intentionally omits X-Frame-Options)
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+app.use(express.json({ limit: '6mb' }));
+
+// Sliding-window in-memory rate limiter for /api/ai/* routes
+const rateHits = new Map<string, number[]>();
+
+function triageRateLimiter(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const timestamps = (rateHits.get(clientIp) ?? []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (timestamps.length >= RATE_LIMIT_PER_MINUTE) {
+    res.setHeader('Retry-After', '60');
+    res.status(429).json({
+      error: 'Too many triage requests from this address. Please wait a minute and try again.',
+    });
+    return;
+  }
+  timestamps.push(now);
+  rateHits.set(clientIp, timestamps);
+  next();
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -28,32 +66,63 @@ function getGeminiClient(): GoogleGenAI | null {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, aiConfigured: Boolean(getGeminiClient()) });
+  res.json({
+    ok: true,
+    serviceName: 'CivicPulse',
+    aiConfigured: Boolean(getGeminiClient()),
+    rateLimitPerMinute: RATE_LIMIT_PER_MINUTE,
+    securityHeadersEnabled: true,
+    environment: process.env.NODE_ENV || 'development',
+    checkedAt: new Date().toISOString(),
+  });
 });
 
-app.post('/api/ai/triage', async (req, res) => {
+app.post('/api/ai/triage', triageRateLimiter, async (req, res) => {
   try {
     const { title, description, locality, language, imageBase64, imageMimeType } = req.body ?? {};
     if (
       typeof title !== 'string' ||
       title.trim().length < 3 ||
+      title.trim().length > 180 ||
       typeof description !== 'string' ||
-      description.trim().length < 5
+      description.trim().length < 5 ||
+      description.trim().length > 3000
     ) {
-      res.status(400).json({ error: 'Title (min 3 chars) and description (min 5 chars) are required.' });
+      res.status(400).json({
+        error: 'Title (3–180 chars) and description (5–3000 chars) are required.',
+      });
       return;
+    }
+
+    if (locality !== undefined && (typeof locality !== 'string' || locality.length > 200)) {
+      res.status(400).json({ error: 'Locality must be a string under 200 characters.' });
+      return;
+    }
+
+    if (imageBase64 !== undefined) {
+      if (
+        typeof imageBase64 !== 'string' ||
+        imageBase64.length > MAX_IMAGE_BASE64_CHARS ||
+        typeof imageMimeType !== 'string' ||
+        !ALLOWED_IMAGE_MIMES.has(imageMimeType)
+      ) {
+        res.status(400).json({
+          error: 'Attached evidence must be a valid JPEG, PNG, or WebP image under 4 MB.',
+        });
+        return;
+      }
     }
 
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
         error:
-          'Gemini AI service is not configured with an active GEMINI_API_KEY in Settings > Secrets.',
+          'Automated triage service is not configured with an active GEMINI_API_KEY in Settings > Secrets.',
       });
       return;
     }
 
-    const systemInstruction = `You are the CivicPulse AI triage engine for municipal civic grievance governance in Andhra Pradesh / Telangana (English and Telugu bilingual).
+    const systemInstruction = `You are the CivicPulse triage engine for municipal civic grievance governance in Andhra Pradesh / Telangana (English and Telugu bilingual).
 Analyze the citizen complaint (and optional photo) accurately and return strict JSON:
 - category: one of "Road", "Water", "Sanitation", "Waste"
 - severity: one of "Low", "Medium", "High", "Critical"
@@ -67,17 +136,12 @@ Analyze the citizen complaint (and optional photo) accurately and return strict 
 
     const promptText = `Citizen Complaint Submission:
 Language: ${language === 'te' ? 'Telugu' : 'English'}
-Locality: ${typeof locality === 'string' ? locality : 'Not specified'}
+Locality: ${typeof locality === 'string' ? locality.trim() : 'Not specified'}
 Title: ${title.trim()}
 Description: ${description.trim()}`;
 
     const parts: Array<Record<string, unknown>> = [{ text: promptText }];
-    if (
-      typeof imageBase64 === 'string' &&
-      imageBase64.length > 0 &&
-      typeof imageMimeType === 'string' &&
-      imageMimeType.startsWith('image/')
-    ) {
+    if (typeof imageBase64 === 'string' && imageBase64.length > 0 && typeof imageMimeType === 'string') {
       parts.unshift({
         inlineData: {
           mimeType: imageMimeType,
@@ -122,7 +186,7 @@ Description: ${description.trim()}`;
 
     const rawText = (response.text ?? '').trim();
     if (!rawText) {
-      res.status(502).json({ error: 'Gemini AI returned an empty triage response.' });
+      res.status(502).json({ error: 'Triage service returned an empty response.' });
       return;
     }
 
@@ -132,9 +196,9 @@ Description: ${description.trim()}`;
       source: 'gemini',
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unexpected Gemini AI error';
-    console.error('[CivicPulse AI Triage Error]', message);
-    res.status(500).json({ error: message });
+    const message = err instanceof Error ? err.message : 'Unexpected triage service error';
+    console.error('[CivicPulse Triage Error]', message);
+    res.status(500).json({ error: 'Unable to complete automated triage at this time.' });
   }
 });
 
@@ -155,7 +219,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CivicPulse AI server running on http://0.0.0.0:${PORT}`);
+    console.log(`CivicPulse server running on http://0.0.0.0:${PORT}`);
   });
 }
 

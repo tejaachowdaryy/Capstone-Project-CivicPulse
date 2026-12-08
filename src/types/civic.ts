@@ -303,6 +303,28 @@ export interface SurgeAlert {
   summary: string;
 }
 
+export type VerifiedAuthRole = 'citizen' | 'officer' | 'admin';
+
+export interface ReadinessChecklistItem {
+  id: string;
+  category: 'Authentication & RBAC' | 'Database & Security Rules' | 'SLA, ETR & Escalation' | 'Accessibility & Bilingual';
+  title: string;
+  detail: string;
+  completed: boolean;
+  verifiedBy?: string;
+  verifiedAt?: string;
+}
+
+export interface ServerHealthStatus {
+  ok: boolean;
+  serviceName: string;
+  aiConfigured: boolean;
+  rateLimitPerMinute: number;
+  securityHeadersEnabled: boolean;
+  environment: string;
+  checkedAt: string;
+}
+
 export interface EscalationDashboardMetrics {
   totalEscalatedComplaints: number;
   pendingEscalations: number;

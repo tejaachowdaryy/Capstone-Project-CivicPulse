@@ -1,17 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Building2,
   ClipboardList,
-  LogIn,
-  LogOut,
-  Menu,
   Plus,
-  RotateCcw,
   Settings,
   ShieldAlert,
+  UserCircle2,
   Users,
-  X,
 } from 'lucide-react';
 import type { ViewerRole } from './types/civic';
 import { CivicProvider, useCivicStore } from './context/CivicStore';
@@ -23,10 +19,12 @@ import { EscalationDashboardView } from './components/EscalationDashboardView';
 import { IdentityDirectoryView } from './components/IdentityDirectoryView';
 import { AdminConfigView } from './components/AdminConfigView';
 import { ReportIssueModal } from './components/ReportIssueModal';
+import { AuthAccountModal } from './components/AuthAccountModal';
 import { formatCivicDate } from './engines/etrEngine';
 import { t } from './i18n/translations';
 
 type ActiveSection = 'citizen' | 'officer' | 'escalations' | 'directory' | 'admin';
+type FontScale = 'sm' | 'md' | 'lg';
 
 const ROLE_OPTIONS: { value: ViewerRole; label: string }[] = [
   { value: 'citizen', label: 'Citizen' },
@@ -35,6 +33,31 @@ const ROLE_OPTIONS: { value: ViewerRole; label: string }[] = [
   { value: 'district_officer', label: 'District Officer' },
   { value: 'admin', label: 'Administrator' },
 ];
+
+const CivicSealIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg
+    viewBox="0 0 32 32"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-hidden="true"
+  >
+    <path
+      d="M16 2.5L27 6.8V15.4C27 22.1 22.3 27.6 16 29.5C9.7 27.6 5 22.1 5 15.4V6.8L16 2.5Z"
+      stroke="currentColor"
+      strokeWidth="2"
+      fill="currentColor"
+      fillOpacity="0.1"
+    />
+    <circle cx="16" cy="15.5" r="5" stroke="currentColor" strokeWidth="1.8" />
+    <path
+      d="M16 10.5V20.5M11 15.5H21M12.5 12L19.5 19M19.5 12L12.5 19"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+    />
+  </svg>
+);
 
 const CivicPulseShell: React.FC = () => {
   const {
@@ -47,18 +70,20 @@ const CivicPulseShell: React.FC = () => {
     complaints,
     notifications,
     firebaseUser,
-    cloudError,
-    handleGoogleSignIn,
-    handleGoogleSignOut,
+    verifiedRole,
     markNotificationRead,
-    resetDemoData,
   } = useCivicStore();
 
   const [section, setSection] = useState<ActiveSection>('citizen');
   const [selectedComplaintId, setSelectedComplaintId] = useState<string | null>(null);
   const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [fontScale, setFontScale] = useState<FontScale>('md');
+
+  useEffect(() => {
+    document.documentElement.dataset.fontScale = fontScale;
+  }, [fontScale]);
 
   const selectedComplaint = useMemo(
     () => complaints.find((c) => c.complaintId === selectedComplaintId) ?? null,
@@ -75,30 +100,40 @@ const CivicPulseShell: React.FC = () => {
 
   const unreadCount = roleNotifications.filter((n) => !n.read).length;
 
-  const navItems: { id: ActiveSection; label: string; icon: React.ReactNode }[] = [
+  const navItems: {
+    id: ActiveSection;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+  }[] = [
     {
       id: 'citizen',
       label: t(language, 'navCitizen'),
+      shortLabel: t(language, 'navCitizenShort'),
       icon: <ClipboardList className="w-4 h-4" aria-hidden="true" />,
     },
     {
       id: 'officer',
       label: t(language, 'navOfficer'),
+      shortLabel: t(language, 'navOfficerShort'),
       icon: <Building2 className="w-4 h-4" aria-hidden="true" />,
     },
     {
       id: 'escalations',
       label: t(language, 'navEscalations'),
+      shortLabel: t(language, 'navEscalationsShort'),
       icon: <ShieldAlert className="w-4 h-4" aria-hidden="true" />,
     },
     {
       id: 'directory',
       label: t(language, 'navDirectory'),
+      shortLabel: t(language, 'navDirectoryShort'),
       icon: <Users className="w-4 h-4" aria-hidden="true" />,
     },
     {
       id: 'admin',
       label: t(language, 'navAdmin'),
+      shortLabel: t(language, 'navAdminShort'),
       icon: <Settings className="w-4 h-4" aria-hidden="true" />,
     },
   ];
@@ -106,7 +141,7 @@ const CivicPulseShell: React.FC = () => {
   const handleNavSelect = (next: ActiveSection) => {
     setSection(next);
     setSelectedComplaintId(null);
-    setMobileMenuOpen(false);
+    setNotifOpen(false);
   };
 
   const handleRoleChange = (nextRole: ViewerRole) => {
@@ -117,9 +152,7 @@ const CivicPulseShell: React.FC = () => {
     else setSection('officer');
   };
 
-  const breadcrumbLabel = selectedComplaint
-    ? `${navItems.find((i) => i.id === section)?.label} / ${selectedComplaint.complaintId}`
-    : navItems.find((i) => i.id === section)?.label ?? 'CivicPulse AI';
+  const activeNavLabel = navItems.find((i) => i.id === section)?.label ?? t(language, 'appTitle');
 
   const activeIdentityName =
     viewerRole === 'citizen'
@@ -128,70 +161,118 @@ const CivicPulseShell: React.FC = () => {
         ? firebaseUser?.displayName || 'N. Chandrasekhar'
         : activeOfficer.fullName;
 
-  const activeIdentitySub =
+  const activeIdentityId =
     viewerRole === 'citizen'
-      ? `${activeCitizen.citizenId} · Citizen`
+      ? activeCitizen.citizenId
       : viewerRole === 'admin'
-        ? 'Administrator · System Governance'
-        : `${activeOfficer.designation} · ${activeOfficer.employeeId}`;
+        ? verifiedRole === 'admin'
+          ? 'Verified Admin'
+          : 'Demo Admin'
+        : activeOfficer.employeeId;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-      {/* Left Sidebar (Desktop 260px) */}
-      <aside
-        aria-label="Primary Workspace Navigation"
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform lg:static lg:translate-x-0 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+    <div className="min-h-screen bg-[#F5F7FA] text-slate-900 flex flex-col">
+      {/* Skip Navigation Link for Keyboard & Screen Reader Accessibility */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:bg-[#0B2A4A] focus:text-white focus:rounded-md focus:text-xs focus:font-semibold"
       >
-        <div className="p-5 space-y-6 overflow-y-auto">
-          {/* Single-Element Wordmark */}
-          <div className="flex items-center justify-between">
-            <a
-              href="#top"
-              onClick={(e) => {
-                e.preventDefault();
-                handleNavSelect('citizen');
-              }}
-              className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap"
-            >
-              {t(language, 'appTitle')}
-            </a>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              aria-label="Close navigation menu"
-              className="p-1.5 text-slate-500 hover:text-slate-900 lg:hidden"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+        {t(language, 'skipToContent')}
+      </a>
 
-          {/* Role Switcher & Active Identity */}
-          <div className="pb-5 border-b border-slate-200 space-y-2.5">
-            <label htmlFor="workspace-role-select" className="block text-xs font-medium text-slate-500">
-              Active Governance Role
-            </label>
-            <select
-              id="workspace-role-select"
-              value={viewerRole}
-              onChange={(e) => handleRoleChange(e.target.value as ViewerRole)}
-              className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              {ROLE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <div className="pt-1">
-              <p className="text-xs font-semibold text-slate-900 truncate">{activeIdentityName}</p>
-              <p className="text-xs text-slate-500 truncate">{activeIdentitySub}</p>
+      {/* Official Government Utility & Accessibility Ribbon (Non-sticky to preserve mobile viewport) */}
+      <div className="bg-[#0B2A4A] text-slate-100 text-xs no-print">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 min-h-[34px] py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <p className="font-medium tracking-tight text-slate-100 truncate">
+            {t(language, 'govRibbon')}
+          </p>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Accessibility Text Size Controls */}
+            <div className="hidden sm:flex items-center gap-1 border-r border-white/20 pr-3" role="group" aria-label="Text size controls">
+              <button
+                type="button"
+                onClick={() => setFontScale('sm')}
+                aria-pressed={fontScale === 'sm'}
+                aria-label="Decrease text size"
+                className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                  fontScale === 'sm' ? 'bg-white text-[#0B2A4A]' : 'text-slate-200 hover:text-white'
+                }`}
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                onClick={() => setFontScale('md')}
+                aria-pressed={fontScale === 'md'}
+                aria-label="Standard text size"
+                className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                  fontScale === 'md' ? 'bg-white text-[#0B2A4A]' : 'text-slate-200 hover:text-white'
+                }`}
+              >
+                A
+              </button>
+              <button
+                type="button"
+                onClick={() => setFontScale('lg')}
+                aria-pressed={fontScale === 'lg'}
+                aria-label="Increase text size"
+                className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                  fontScale === 'lg' ? 'bg-white text-[#0B2A4A]' : 'text-slate-200 hover:text-white'
+                }`}
+              >
+                A+
+              </button>
+            </div>
+
+            {/* Bilingual Language Toggle */}
+            <div className="flex items-center gap-1" role="group" aria-label="Portal language">
+              <button
+                type="button"
+                onClick={() => setLanguage('en')}
+                aria-pressed={language === 'en'}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                  language === 'en' ? 'bg-white text-[#0B2A4A]' : 'text-slate-200 hover:text-white'
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                onClick={() => setLanguage('te')}
+                aria-pressed={language === 'te'}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                  language === 'te' ? 'bg-white text-[#0B2A4A]' : 'text-slate-200 hover:text-white'
+                }`}
+              >
+                తెలుగు
+              </button>
             </div>
           </div>
+        </div>
+      </div>
 
-          {/* Navigation Links */}
-          <nav className="space-y-1">
+      {/* Authoritative Government Top Bar (Sticky 56px mobile / 64px desktop — 3-Zone Contract) */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 no-print">
+        <div className="max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 lg:h-16 flex items-center justify-between gap-2 lg:gap-8">
+          {/* Zone 1: Single-line Brand Wordmark + Civic Seal */}
+          <a
+            href="#main-content"
+            onClick={(e) => {
+              e.preventDefault();
+              handleNavSelect('citizen');
+            }}
+            className="inline-flex items-center gap-2 sm:gap-2.5 text-[#0B2A4A] whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B2A4A] rounded"
+          >
+            <CivicSealIcon className="w-6 h-6 text-[#0B2A4A] shrink-0" />
+            <span className="text-base sm:text-lg font-bold tracking-tight">{t(language, 'appTitle')}</span>
+          </a>
+
+          {/* Zone 2: Desktop Horizontal Portal Navigation (5 clean single-line text links) */}
+          <nav
+            aria-label="Primary Government Portal Navigation"
+            className="hidden lg:flex items-center gap-6 h-full"
+          >
             {navItems.map((item) => {
               const isActive = section === item.id;
               return (
@@ -200,139 +281,53 @@ const CivicPulseShell: React.FC = () => {
                   type="button"
                   onClick={() => handleNavSelect(item.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`h-full inline-flex items-center text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 px-1 ${
                     isActive
-                      ? 'bg-blue-50 text-blue-800'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+                      ? 'border-[#0B2A4A] text-[#0B2A4A] font-semibold'
+                      : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
                   }`}
                 >
-                  {item.icon}
-                  <span>{item.label}</span>
+                  {item.label}
                 </button>
               );
             })}
           </nav>
-        </div>
 
-        {/* Bottom Workspace Controls: Language + Cloud Sync + Reset Demo */}
-        <div className="p-4 border-t border-slate-200 space-y-3 bg-slate-50/60">
-          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-md">
-            <button
-              type="button"
-              onClick={() => setLanguage('en')}
-              className={`flex-1 py-1 text-xs font-medium rounded transition-colors ${
-                language === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              English
-            </button>
-            <button
-              type="button"
-              onClick={() => setLanguage('te')}
-              className={`flex-1 py-1 text-xs font-medium rounded transition-colors ${
-                language === 'te' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              తెలుగు
-            </button>
-          </div>
-
-          {firebaseUser ? (
-            <div className="space-y-1.5">
-              <p className="text-xs text-slate-700 truncate">
-                Synced: <strong className="font-medium">{firebaseUser.email}</strong>
-              </p>
-              <button
-                type="button"
-                onClick={handleGoogleSignOut}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
-              >
-                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                Sign Out
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
-            >
-              <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-              Sign In with Google
-            </button>
-          )}
-
-          {cloudError && <p className="text-xs text-red-700 break-words">{cloudError}</p>}
-
-          <button
-            type="button"
-            onClick={resetDemoData}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs text-slate-500 hover:text-slate-800 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            Reset Demo Data
-          </button>
-        </div>
-      </aside>
-
-      {/* Mobile Sidebar Backdrop */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden"
-          onClick={() => setMobileMenuOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-
-      {/* Right Main Viewport */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Clean Contextual Top Bar (Breadcrumb left, 1–2 actions right) */}
-        <header className="h-14 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation menu"
-              className="p-2 -ml-2 text-slate-600 hover:text-slate-900 lg:hidden"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <p className="text-sm font-medium text-slate-700 truncate">{breadcrumbLabel}</p>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Right Actions (Alerts, Auth/Account, Primary CTA) */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
                 aria-label={`In-app notifications (${unreadCount} unread)`}
                 aria-expanded={notifOpen}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 min-h-[40px] text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
-                <Bell className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Alerts ({unreadCount})</span>
+                <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Alerts</span>
+                <span className="font-mono tabular-nums">({unreadCount})</span>
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-slate-200 rounded-lg shadow-lg z-30 overflow-hidden">
+                <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] sm:w-96 max-w-sm bg-white border border-slate-200 rounded-lg shadow-lg z-40 overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
                     <p className="text-xs font-semibold text-slate-900">
-                      Role Notifications ({roleNotifications.length})
+                      Official Role Alerts ({roleNotifications.length})
                     </p>
                     <button
                       type="button"
                       onClick={() => setNotifOpen(false)}
-                      className="text-xs text-slate-500 hover:text-slate-900"
+                      className="text-xs text-slate-600 hover:text-slate-900 py-1 px-2"
                     >
                       Close
                     </button>
                   </div>
                   <ul className="divide-y divide-slate-200 max-h-80 overflow-y-auto">
                     {roleNotifications.length === 0 ? (
-                      <li className="p-4 text-xs text-slate-500">No notifications for this role.</li>
+                      <li className="p-4 text-xs text-slate-500">No alerts for this role.</li>
                     ) : (
                       roleNotifications.map((n) => (
-                        <li key={n.notificationId} className={n.read ? 'bg-white' : 'bg-blue-50/40'}>
+                        <li key={n.notificationId} className={n.read ? 'bg-white' : 'bg-slate-50'}>
                           <button
                             type="button"
                             onClick={() => {
@@ -342,7 +337,7 @@ const CivicPulseShell: React.FC = () => {
                                 setNotifOpen(false);
                               }
                             }}
-                            className="w-full text-left px-4 py-3 space-y-1 hover:bg-slate-50"
+                            className="w-full text-left px-4 py-3 space-y-1 hover:bg-slate-100/70"
                           >
                             <div className="flex items-baseline justify-between gap-2">
                               <p
@@ -356,7 +351,7 @@ const CivicPulseShell: React.FC = () => {
                               >
                                 {n.title}
                               </p>
-                              <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                              <span className="text-[11px] font-mono text-slate-500 shrink-0">
                                 {n.read ? 'Read' : 'New'}
                               </span>
                             </div>
@@ -375,44 +370,169 @@ const CivicPulseShell: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setReportModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setAuthModalOpen(true)}
+              aria-label="Open Account, Sign In and Role settings"
+              className="inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 min-h-[40px] text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              {t(language, 'reportIssue')}
+              <UserCircle2 className="w-4 h-4 shrink-0 text-[#0B2A4A]" aria-hidden="true" />
+              <span className="hidden md:inline max-w-[130px] truncate">
+                {firebaseUser ? firebaseUser.displayName || 'Account' : 'Sign In / Role'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setReportModalOpen(true)}
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 min-h-[40px] text-xs font-semibold text-white bg-[#0B2A4A] rounded-md hover:bg-[#133B66] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="sm:hidden">{language === 'te' ? 'నమోదు' : 'Report'}</span>
+              <span className="hidden sm:inline">{t(language, 'reportIssue')}</span>
             </button>
           </div>
-        </header>
+        </div>
+      </header>
 
-        {/* Main Scrollable Content */}
-        <main id="top" className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1360px] w-full mx-auto space-y-6">
-          {selectedComplaint ? (
-            <ComplaintTrackingView
-              complaint={selectedComplaint}
-              onBack={() => setSelectedComplaintId(null)}
-            />
-          ) : section === 'citizen' ? (
-            <CitizenPortalView
-              onSelectComplaint={(id) => setSelectedComplaintId(id)}
-              onOpenReportModal={() => setReportModalOpen(true)}
-            />
-          ) : section === 'officer' ? (
-            <OfficerDeskView onSelectComplaint={(id) => setSelectedComplaintId(id)} />
-          ) : section === 'escalations' ? (
-            <EscalationDashboardView onSelectComplaint={(id) => setSelectedComplaintId(id)} />
-          ) : section === 'directory' ? (
-            <IdentityDirectoryView />
-          ) : (
-            <AdminConfigView />
-          )}
+      {/* Non-sticky Contextual Governance Sub-Bar (Breadcrumbs + Active Role Selector) */}
+      <div className="bg-white border-b border-slate-200 no-print">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-slate-500 min-w-0">
+            <button
+              type="button"
+              onClick={() => handleNavSelect('citizen')}
+              className="hover:text-[#0B2A4A] transition-colors"
+            >
+              {t(language, 'appTitle')}
+            </button>
+            <span aria-hidden="true">/</span>
+            <button
+              type="button"
+              onClick={() => setSelectedComplaintId(null)}
+              className={
+                selectedComplaint
+                  ? 'hover:text-[#0B2A4A] transition-colors'
+                  : 'font-semibold text-slate-800'
+              }
+            >
+              {activeNavLabel}
+            </button>
+            {selectedComplaint && (
+              <>
+                <span aria-hidden="true">/</span>
+                <span className="font-mono font-semibold text-[#0B2A4A] truncate">
+                  {selectedComplaint.complaintId}
+                </span>
+              </>
+            )}
+          </nav>
 
-          {/* Quiet Governance Notice Footer */}
-          <footer className="pt-6 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-            <p>{t(language, 'demoDataNotice')}</p>
-            <p>ETR is an indicative estimate and is tracked separately from Official SLA deadlines.</p>
-          </footer>
-        </main>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="hidden md:inline text-slate-500">
+              Active Identity:{' '}
+              <strong className="text-slate-800">{activeIdentityName}</strong>{' '}
+              <span className="font-mono text-slate-500">({activeIdentityId})</span>
+            </span>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="workspace-role-select" className="text-slate-500 whitespace-nowrap">
+                Role:
+              </label>
+              <select
+                id="workspace-role-select"
+                value={viewerRole}
+                onChange={(e) => handleRoleChange(e.target.value as ViewerRole)}
+                className="px-2.5 py-1 text-xs font-medium bg-slate-50 border border-slate-300 rounded text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B2A4A]"
+              >
+                {ROLE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
       </div>
+
+      {/* Main Content Container */}
+      <main
+        id="main-content"
+        className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 space-y-6"
+      >
+        {selectedComplaint ? (
+          <ComplaintTrackingView
+            complaint={selectedComplaint}
+            onBack={() => setSelectedComplaintId(null)}
+          />
+        ) : section === 'citizen' ? (
+          <CitizenPortalView
+            onSelectComplaint={(id) => setSelectedComplaintId(id)}
+            onOpenReportModal={() => setReportModalOpen(true)}
+          />
+        ) : section === 'officer' ? (
+          <OfficerDeskView onSelectComplaint={(id) => setSelectedComplaintId(id)} />
+        ) : section === 'escalations' ? (
+          <EscalationDashboardView onSelectComplaint={(id) => setSelectedComplaintId(id)} />
+        ) : section === 'directory' ? (
+          <IdentityDirectoryView />
+        ) : (
+          <AdminConfigView />
+        )}
+
+        {/* Institutional Public Service Footer */}
+        <footer className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 no-print">
+          <div className="space-y-1">
+            <p className="font-medium text-slate-700">
+              {t(language, 'appTitle')} — Public Grievance & Redressal Portal
+            </p>
+            <p>{t(language, 'demoDataNotice')}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <p>ETR is an indicative estimate tracked separately from Official SLA deadlines.</p>
+            <button
+              type="button"
+              onClick={() => handleNavSelect('admin')}
+              className="text-[#0B2A4A] hover:underline font-medium whitespace-nowrap"
+            >
+              Governance & Readiness
+            </button>
+          </div>
+        </footer>
+      </main>
+
+      {/* Fixed Mobile Thumb-Zone Bottom Navigation Bar (56px height -> total sticky <= 13.3% of 844px) */}
+      <nav
+        aria-label="Mobile Primary Navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe no-print"
+      >
+        <div className="grid grid-cols-5 h-14">
+          {navItems.map((item) => {
+            const isActive = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavSelect(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+                  isActive ? 'text-[#0B2A4A] font-semibold' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {isActive && (
+                  <span
+                    className="absolute top-0 inset-x-3 h-0.5 bg-[#0B2A4A]"
+                    aria-hidden="true"
+                  />
+                )}
+                {item.icon}
+                <span className="text-[10px] leading-tight whitespace-nowrap">
+                  {item.shortLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {/* Report Issue Modal */}
       <ReportIssueModal
@@ -423,6 +543,13 @@ const CivicPulseShell: React.FC = () => {
           setSection('citizen');
           setSelectedComplaintId(created.complaintId);
         }}
+      />
+
+      {/* Identity, Authentication & Role Modal */}
+      <AuthAccountModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onRoleChange={handleRoleChange}
       />
     </div>
   );
