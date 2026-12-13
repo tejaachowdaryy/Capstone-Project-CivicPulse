@@ -52,7 +52,7 @@ export const OfficerHierarchyView: React.FC<Props> = ({ onOpenOfficerDesk }) => 
   const [departmentFilter, setDepartmentFilter] = useState<'ALL' | Department>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [inspectedOfficerId, setInspectedOfficerId] = useState<string>(
-    activeOfficer.officerId || officers[0]?.officerId || ''
+    activeOfficer?.officerId || officers[0]?.officerId || ''
   );
 
   const availableDistricts = useMemo(() => {
@@ -644,7 +644,7 @@ export const OfficerHierarchyView: React.FC<Props> = ({ onOpenOfficerDesk }) => 
                     const contact = getRedactedOfficerContact(
                       inspectedOfficer,
                       viewerRole,
-                      viewerRole === 'ward_officer' ? activeOfficer.officerId : null
+                      viewerRole === 'ward_officer' ? activeOfficer?.officerId ?? null : null
                     );
                     if (contact.isRedacted) {
                       return (

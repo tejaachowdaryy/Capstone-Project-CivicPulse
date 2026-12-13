@@ -37,7 +37,11 @@ import {
 import {
   computePriorityScore,
   filterAuditLogsForLiveMode,
+  filterCitizensForLiveMode,
+  filterComplaintsForLiveMode,
+  filterEscalationsForLiveMode,
   filterNotificationsForLiveMode,
+  filterOfficersForLiveMode,
   getOfficerComplaintPermissions,
   resolveOfficerViewerRole,
   routeAuthorityByLocation,
@@ -48,6 +52,7 @@ import {
   createComplaintInCloud,
   createEscalationInCloud,
   persistConfigAndAuditToCloud,
+  persistLiveDataOnlyToCloud,
   persistOfficerToCloud,
   registerWithEmailPassword,
   resolveVerifiedRole,
@@ -56,6 +61,7 @@ import {
   signOutUser,
   submitOfficerApplicationToCloud,
   subscribeToAuth,
+  subscribeToCloudCitizens,
   subscribeToCloudComplaints,
   subscribeToCloudEscalations,
   subscribeToCloudOfficerApplications,
@@ -142,7 +148,7 @@ interface CivicContextValue {
   viewerRole: ViewerRole;
   setViewerRole: (role: ViewerRole) => void;
   activeCitizen: CitizenProfile;
-  activeOfficer: OfficerProfile;
+  activeOfficer: OfficerProfile | null;
   setActiveCitizenId: (id: string) => void;
   setActiveOfficerId: (id: string) => void;
   citizens: CitizenProfile[];
@@ -276,6 +282,9 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {
       // Ignore storage errors
     }
+    if (firebaseUser && verifiedRole === 'admin') {
+      persistLiveDataOnlyToCloud(enabled).catch(() => {});
+    }
   };
 
   useEffect(() => {
@@ -344,8 +353,27 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         const streams = ['complaints', 'officers', 'escalations', 'systemConfig'];
+        if (resolved === 'admin' || resolved === 'officer') streams.push('citizens');
         if (resolved === 'admin') streams.push('officerApplications');
         setActiveRealtimeStreams(streams);
+
+        unsubs.push(
+          subscribeToCloudCitizens(
+            resolved,
+            (cloudCitizens) => {
+              if (cloudCitizens.length === 0) return;
+              setState((prev) => {
+                const cloudById = new Map(cloudCitizens.map((c) => [c.citizenId, c]));
+                const cloudUids = new Set(cloudCitizens.map((c) => c.uid).filter(Boolean));
+                const keptLocal = prev.citizens.filter(
+                  (c) => !cloudById.has(c.citizenId) && (!c.uid || !cloudUids.has(c.uid))
+                );
+                return { ...prev, citizens: [...cloudCitizens, ...keptLocal] };
+              });
+            },
+            () => {}
+          )
+        );
 
         unsubs.push(
           subscribeToCloudComplaints(
@@ -413,6 +441,14 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         unsubs.push(
           subscribeToCloudSystemConfig((partial) => {
+            if (typeof partial.liveDataOnly === 'boolean') {
+              setLiveDataOnlyState(partial.liveDataOnly);
+              try {
+                localStorage.setItem('civicpulse_live_only', String(partial.liveDataOnly));
+              } catch {
+                // Ignore storage errors
+              }
+            }
             setState((prev) => ({
               ...prev,
               config: {
@@ -439,10 +475,40 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
+  const visibleCitizens = useMemo(
+    () => filterCitizensForLiveMode(state.citizens, liveDataOnly),
+    [liveDataOnly, state.citizens]
+  );
+
+  const visibleOfficers = useMemo(
+    () => filterOfficersForLiveMode(state.officers, liveDataOnly),
+    [liveDataOnly, state.officers]
+  );
+
+  const visibleComplaints = useMemo(
+    () => filterComplaintsForLiveMode(state.complaints, liveDataOnly),
+    [liveDataOnly, state.complaints]
+  );
+
+  const visibleEscalations = useMemo(
+    () => filterEscalationsForLiveMode(state.escalations, state.complaints, liveDataOnly),
+    [liveDataOnly, state.escalations, state.complaints]
+  );
+
+  const visibleNotifications = useMemo(
+    () => filterNotificationsForLiveMode(state.notifications, state.complaints, liveDataOnly),
+    [liveDataOnly, state.notifications, state.complaints]
+  );
+
+  const visibleAuditLogs = useMemo(
+    () => filterAuditLogsForLiveMode(state.auditLogs, liveDataOnly),
+    [liveDataOnly, state.auditLogs]
+  );
+
   // Automatically lock officer profile & exact tier (L1/L2/L3) when signed in as verified officer
   useEffect(() => {
     if (firebaseUser) {
-      const ownOfficer = state.officers.find((o) => o.uid === firebaseUser.uid && o.active);
+      const ownOfficer = visibleOfficers.find((o) => o.uid === firebaseUser.uid && o.active);
       if (ownOfficer) {
         setActiveOfficerId(ownOfficer.officerId);
         if (verifiedRole === 'officer') {
@@ -452,41 +518,60 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
     if (viewerRole === 'ward_officer') {
-      const wardOff = state.officers.find((o) => o.adminLevel === 'ward' && o.active);
+      const wardOff = visibleOfficers.find((o) => o.adminLevel === 'ward' && o.active);
       if (wardOff) setActiveOfficerId(wardOff.officerId);
     } else if (viewerRole === 'municipal_officer') {
-      const muniOff = state.officers.find((o) => o.adminLevel === 'municipal' && o.active);
+      const muniOff = visibleOfficers.find((o) => o.adminLevel === 'municipal' && o.active);
       if (muniOff) setActiveOfficerId(muniOff.officerId);
     } else if (viewerRole === 'district_officer') {
-      const distOff = state.officers.find((o) => o.adminLevel === 'district' && o.active);
+      const distOff = visibleOfficers.find((o) => o.adminLevel === 'district' && o.active);
       if (distOff) setActiveOfficerId(distOff.officerId);
     }
-  }, [viewerRole, state.officers, firebaseUser, verifiedRole]);
+  }, [viewerRole, visibleOfficers, firebaseUser, verifiedRole]);
 
-  const activeCitizen = useMemo(() => {
-    const byId = state.citizens.find((c) => c.citizenId === activeCitizenId);
+  const activeCitizen = useMemo<CitizenProfile>(() => {
+    const byId = visibleCitizens.find((c) => c.citizenId === activeCitizenId);
     const byUid = firebaseUser
-      ? state.citizens.find((c) => c.uid === firebaseUser.uid)
+      ? visibleCitizens.find((c) => c.uid === firebaseUser.uid)
       : undefined;
-    const base = byUid ?? byId ?? state.citizens[0];
+    const base = byUid ?? byId ?? visibleCitizens[0];
     if (firebaseUser && !byUid) {
       const mobileFromAuth = extractMobileFromSyntheticEmail(firebaseUser.email);
       return {
-        ...base,
         citizenId: `CIT-${firebaseUser.uid.slice(0, 6).toUpperCase()}`,
         uid: firebaseUser.uid,
         fullName: firebaseUser.displayName || 'Registered Citizen',
+        preferredLanguage: base?.preferredLanguage ?? 'en',
+        pincode: base?.pincode ?? '',
+        district: base?.district ?? 'Unassigned District',
+        municipality: base?.municipality ?? 'Unassigned Municipality',
+        ward: base?.ward ?? 'Unassigned Area',
+        registrationDate: new Date().toISOString().slice(0, 10),
         email: formatAccountIdentifierForDisplay(firebaseUser.email) || '',
         mobile: mobileFromAuth ? formatIndianMobileDisplay(mobileFromAuth) : '',
         isDemoData: false,
       };
     }
-    return base;
-  }, [state.citizens, activeCitizenId, firebaseUser]);
+    if (base) return base;
+    return {
+      citizenId: 'LIVE-CITIZEN',
+      uid: '',
+      fullName: 'Registered Citizen',
+      preferredLanguage: 'en',
+      pincode: '',
+      district: 'Not Selected',
+      municipality: 'Not Selected',
+      ward: 'My Area',
+      registrationDate: new Date().toISOString().slice(0, 10),
+      email: '',
+      mobile: '',
+      isDemoData: false,
+    };
+  }, [visibleCitizens, activeCitizenId, firebaseUser]);
 
-  const activeOfficer = useMemo(() => {
-    return state.officers.find((o) => o.officerId === activeOfficerId) ?? state.officers[0];
-  }, [state.officers, activeOfficerId]);
+  const activeOfficer = useMemo<OfficerProfile | null>(() => {
+    return visibleOfficers.find((o) => o.officerId === activeOfficerId) ?? visibleOfficers[0] ?? null;
+  }, [visibleOfficers, activeOfficerId]);
 
   const getCurrentActor = (): { name: string; role: string; uid: string } => {
     if (viewerRole === 'citizen') {
@@ -494,9 +579,16 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     if (viewerRole === 'admin') {
       return {
-        name: firebaseUser?.displayName || 'N. Chandrasekhar (DEMO DATA)',
+        name: firebaseUser?.displayName || (liveDataOnly ? 'Portal Administrator' : 'N. Chandrasekhar (DEMO DATA)'),
         role: 'Administrator',
-        uid: firebaseUser?.uid || 'demo-admin',
+        uid: firebaseUser?.uid || (liveDataOnly ? 'live-admin' : 'demo-admin'),
+      };
+    }
+    if (!activeOfficer) {
+      return {
+        name: firebaseUser?.displayName || 'Government Officer',
+        role: 'Officer',
+        uid: firebaseUser?.uid || 'officer-unassigned',
       };
     }
     return {
@@ -586,11 +678,11 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       district: input.district,
       municipality: input.municipality,
       ward: input.ward,
-      officers: state.officers,
+      officers: visibleOfficers,
     });
     const initialOfficer = routingMatch.officer;
 
-    const sameWardActiveCount = state.complaints.filter(
+    const sameWardActiveCount = visibleComplaints.filter(
       (c) =>
         c.ward === input.ward &&
         c.category === input.category &&
@@ -609,8 +701,8 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isOverdue: false,
     });
 
-    const pendingInDepartment = countPendingInDept(state.complaints, department) + 1;
-    const isGenuineRecord = Boolean(firebaseUser) || !activeCitizen.isDemoData;
+    const pendingInDepartment = countPendingInDept(visibleComplaints, department) + 1;
+    const isGenuineRecord = liveDataOnly || Boolean(firebaseUser) || !activeCitizen.isDemoData;
 
     const etr = calculateDynamicEtr({
       category: input.category,
@@ -624,7 +716,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       submittedAt: nowIso,
       slaResolutionDeadline: sla.slaResolutionDeadline,
       now,
-      allComplaints: state.complaints,
+      allComplaints: visibleComplaints,
       config: state.config,
       isDemoData: !isGenuineRecord,
     });
@@ -745,7 +837,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         initiatedByName: 'CivicPulse Escalation Engine',
         initiatedByRole: 'System Policy',
         breachKey: autoCandidate.breachKey,
-        officers: state.officers,
+        officers: visibleOfficers,
         config: state.config,
         now,
       });
@@ -825,25 +917,31 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setState((prev) => {
       const target = prev.complaints.find((c) => c.complaintId === complaintId);
       if (!target) return prev;
-      if (!getOfficerComplaintPermissions(target, activeOfficer, viewerRole).canMutateStatus) {
+      if (
+        viewerRole !== 'admin' &&
+        (!activeOfficer ||
+          !getOfficerComplaintPermissions(target, activeOfficer, viewerRole).canMutateStatus)
+      ) {
         return prev;
       }
 
+      const eligibleOfficers = filterOfficersForLiveMode(prev.officers, liveDataOnly);
       const updatedComplaints = prev.complaints.map((c) => {
         if (c.complaintId !== complaintId) return c;
         const assignedOfficer =
           c.assignedOfficerId
-            ? prev.officers.find((o) => o.officerId === c.assignedOfficerId)
-            : activeOfficer;
+            ? eligibleOfficers.find((o) => o.officerId === c.assignedOfficerId)
+            : activeOfficer ?? undefined;
 
         let next: Complaint = {
           ...c,
           status: 'Accepted',
           acceptedAt: nowIso,
           updatedAt: nowIso,
-          assignedOfficerId: assignedOfficer?.officerId ?? activeOfficer.officerId,
-          assignedOfficerName: assignedOfficer?.fullName ?? activeOfficer.fullName,
-          assignedOfficerDesignation: assignedOfficer?.designation ?? activeOfficer.designation,
+          assignedOfficerId: assignedOfficer?.officerId ?? activeOfficer?.officerId,
+          assignedOfficerName: assignedOfficer?.fullName ?? activeOfficer?.fullName,
+          assignedOfficerDesignation:
+            assignedOfficer?.designation ?? activeOfficer?.designation,
           latestUpdate: `Accepted by ${actor.name} (${actor.role}). Inspection and scheduling underway.`,
           timeline: [
             ...c.timeline,
@@ -903,10 +1001,14 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     setState((prev) => {
       const targetComplaint = prev.complaints.find((c) => c.complaintId === complaintId);
-      const targetOfficer = prev.officers.find((o) => o.officerId === officerId);
+      const eligibleOfficers = filterOfficersForLiveMode(prev.officers, liveDataOnly);
+      const targetOfficer = eligibleOfficers.find((o) => o.officerId === officerId);
       if (!targetComplaint || !targetOfficer) return prev;
       if (
-        !getOfficerComplaintPermissions(targetComplaint, activeOfficer, viewerRole).canMutateStatus
+        viewerRole !== 'admin' &&
+        (!activeOfficer ||
+          !getOfficerComplaintPermissions(targetComplaint, activeOfficer, viewerRole)
+            .canMutateStatus)
       ) {
         return prev;
       }
@@ -978,7 +1080,10 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const targetComplaint = prev.complaints.find((c) => c.complaintId === complaintId);
       if (!targetComplaint) return prev;
       if (
-        !getOfficerComplaintPermissions(targetComplaint, activeOfficer, viewerRole).canMutateStatus
+        viewerRole !== 'admin' &&
+        (!activeOfficer ||
+          !getOfficerComplaintPermissions(targetComplaint, activeOfficer, viewerRole)
+            .canMutateStatus)
       ) {
         return prev;
       }
@@ -1065,7 +1170,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             initiatedByName: 'CivicPulse Escalation Engine',
             initiatedByRole: 'System Policy',
             breachKey: autoEsc.breachKey,
-            officers: prev.officers,
+            officers: filterOfficersForLiveMode(prev.officers, liveDataOnly),
             config: prev.config,
             now,
           });
@@ -1161,7 +1266,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         initiatedByName: actor.name,
         initiatedByRole: actor.role,
         breachKey: `${complaintId}:officer_manual:${toLevel}:${Date.now()}`,
-        officers: prev.officers,
+        officers: filterOfficersForLiveMode(prev.officers, liveDataOnly),
         config: prev.config,
         now,
       });
@@ -1250,7 +1355,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         initiatedByName: activeCitizen.fullName,
         initiatedByRole: 'Citizen',
         breachKey: `${complaintId}:citizen_request:${toLevel}:${Date.now()}`,
-        officers: prev.officers,
+        officers: filterOfficersForLiveMode(prev.officers, liveDataOnly),
         config: prev.config,
         now,
       });
@@ -1492,7 +1597,7 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           initiatedByName: 'CivicPulse Escalation Engine',
           initiatedByRole: 'System Policy',
           breachKey: candidate.breachKey,
-          officers: prev.officers,
+          officers: filterOfficersForLiveMode(prev.officers, liveDataOnly),
           config: prev.config,
           now,
         });
@@ -2127,26 +2232,6 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
-  const visibleComplaints = useMemo(
-    () => (liveDataOnly ? state.complaints.filter((c) => !c.isDemoData) : state.complaints),
-    [liveDataOnly, state.complaints]
-  );
-
-  const visibleEscalations = useMemo(
-    () => (liveDataOnly ? state.escalations.filter((e) => !e.isDemoData) : state.escalations),
-    [liveDataOnly, state.escalations]
-  );
-
-  const visibleNotifications = useMemo(
-    () => filterNotificationsForLiveMode(state.notifications, state.complaints, liveDataOnly),
-    [liveDataOnly, state.notifications, state.complaints]
-  );
-
-  const visibleAuditLogs = useMemo(
-    () => filterAuditLogsForLiveMode(state.auditLogs, liveDataOnly),
-    [liveDataOnly, state.auditLogs]
-  );
-
   return (
     <CivicContext.Provider
       value={{
@@ -2158,8 +2243,8 @@ export const CivicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         activeOfficer,
         setActiveCitizenId,
         setActiveOfficerId,
-        citizens: state.citizens,
-        officers: state.officers,
+        citizens: visibleCitizens,
+        officers: visibleOfficers,
         officerApplications: state.officerApplications,
         complaints: visibleComplaints,
         escalations: visibleEscalations,

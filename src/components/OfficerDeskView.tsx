@@ -57,12 +57,12 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
   const [sweepFeedback, setSweepFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    if (viewerRole === 'admin') {
+    if (viewerRole === 'admin' || !activeOfficer) {
       setQueueScope('ALL_DISTRICTS');
     } else {
       setQueueScope('MY_JURISDICTION');
     }
-  }, [viewerRole, activeOfficer.officerId]);
+  }, [viewerRole, activeOfficer?.officerId]);
 
   // Action form states for selected complaint
   const [assignOfficerId, setAssignOfficerId] = useState<string>(officers[0]?.officerId ?? '');
@@ -75,17 +75,26 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
   const [actionError, setActionError] = useState<string | null>(null);
 
   const jurisdictionComplaints = useMemo(
-    () => filterComplaintsByOfficerScope(complaints, activeOfficer, 'MY_JURISDICTION'),
+    () =>
+      activeOfficer
+        ? filterComplaintsByOfficerScope(complaints, activeOfficer, 'MY_JURISDICTION')
+        : [],
     [complaints, activeOfficer]
   );
 
   const assignedToMeComplaints = useMemo(
-    () => filterComplaintsByOfficerScope(complaints, activeOfficer, 'ASSIGNED_TO_ME'),
+    () =>
+      activeOfficer
+        ? filterComplaintsByOfficerScope(complaints, activeOfficer, 'ASSIGNED_TO_ME')
+        : [],
     [complaints, activeOfficer]
   );
 
   const scopedComplaints = useMemo(
-    () => filterComplaintsByOfficerScope(complaints, activeOfficer, queueScope),
+    () =>
+      activeOfficer
+        ? filterComplaintsByOfficerScope(complaints, activeOfficer, queueScope)
+        : complaints,
     [complaints, activeOfficer, queueScope]
   );
 
@@ -112,13 +121,28 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
   const selectedComplaint: Complaint | undefined =
     rankedComplaints.find((c) => c.complaintId === selectedId) ?? rankedComplaints[0];
 
-  const selectedPerms = useMemo(
-    () =>
-      selectedComplaint
-        ? getOfficerComplaintPermissions(selectedComplaint, activeOfficer, viewerRole)
-        : null,
-    [selectedComplaint, activeOfficer, viewerRole]
-  );
+  const selectedPerms = useMemo(() => {
+    if (!selectedComplaint) return null;
+    if (viewerRole === 'admin') {
+      return {
+        isSameJurisdiction: true,
+        canView: true,
+        canMutateStatus: true,
+        canEscalate: true,
+        restrictionReason: undefined as string | undefined,
+      };
+    }
+    if (!activeOfficer) {
+      return {
+        isSameJurisdiction: false,
+        canView: true,
+        canMutateStatus: false,
+        canEscalate: false,
+        restrictionReason: 'No active verified officer profile assigned yet.' as string | undefined,
+      };
+    }
+    return getOfficerComplaintPermissions(selectedComplaint, activeOfficer, viewerRole);
+  }, [selectedComplaint, activeOfficer, viewerRole]);
 
   const isAuthorizedOfficer = viewerRole !== 'citizen';
   const isCitizenView = viewerRole === 'citizen';
@@ -184,7 +208,7 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
   };
 
   const activeCommandChain = useMemo(
-    () => buildOfficerCommandChain(activeOfficer, officers),
+    () => (activeOfficer ? buildOfficerCommandChain(activeOfficer, officers) : null),
     [activeOfficer, officers]
   );
 
@@ -193,68 +217,87 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
       {/* Officer Profile Bar */}
       <section className="bg-white border border-slate-200 rounded-lg p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span>
-                {isCitizenView ? 'Public Transparency · Works Under Officer' : 'Officer Operations Desk'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono font-semibold text-[#0B2A4A]">
-                {activeCommandChain.tier.code} ({getAdminLevelLabel(activeOfficer.adminLevel)})
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono text-slate-700">{activeOfficer.employeeId}</span>
-            </div>
-            <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
-              {activeOfficer.fullName} — {activeOfficer.designation}
-            </h1>
-            <p className="text-sm text-slate-600 flex flex-wrap items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-[#0B2A4A] shrink-0" aria-hidden="true" />
-              <span className="font-medium text-slate-800">{activeOfficer.department}</span>
-              <span aria-hidden="true">·</span>
-              <span>{describeOfficerJurisdiction(activeOfficer)}</span>
-            </p>
-            <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-              <span className="inline-flex items-center gap-1.5">
-                <Network className="w-3.5 h-3.5 text-[#0B2A4A]" aria-hidden="true" />
+          {activeOfficer && activeCommandChain ? (
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span>
-                  Reports to:{' '}
-                  <strong className="text-slate-900">
-                    {activeCommandChain.supervisor
-                      ? `${activeCommandChain.supervisor.fullName} (${activeCommandChain.supervisor.designation})`
-                      : 'State Oversight & Portal Admin (L4)'}
-                  </strong>
+                  {isCitizenView
+                    ? 'Public Transparency · Works Under Officer'
+                    : 'Officer Operations Desk'}
                 </span>
-              </span>
-              {activeCommandChain.directReports.length > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">
-                    Oversees:{' '}
+                <span aria-hidden="true">·</span>
+                <span className="font-mono font-semibold text-[#0B2A4A]">
+                  {activeCommandChain.tier.code} ({getAdminLevelLabel(activeOfficer.adminLevel)})
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-slate-700">{activeOfficer.employeeId}</span>
+              </div>
+              <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+                {activeOfficer.fullName} — {activeOfficer.designation}
+              </h1>
+              <p className="text-sm text-slate-600 flex flex-wrap items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-[#0B2A4A] shrink-0" aria-hidden="true" />
+                <span className="font-medium text-slate-800">{activeOfficer.department}</span>
+                <span aria-hidden="true">·</span>
+                <span>{describeOfficerJurisdiction(activeOfficer)}</span>
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                <span className="inline-flex items-center gap-1.5">
+                  <Network className="w-3.5 h-3.5 text-[#0B2A4A]" aria-hidden="true" />
+                  <span>
+                    Reports to:{' '}
                     <strong className="text-slate-900">
-                      {activeCommandChain.directReports.length} direct{' '}
-                      {activeCommandChain.directReports.length === 1 ? 'officer' : 'officers'}
+                      {activeCommandChain.supervisor
+                        ? `${activeCommandChain.supervisor.fullName} (${activeCommandChain.supervisor.designation})`
+                        : 'State Oversight & Portal Admin (L4)'}
                     </strong>
                   </span>
-                </>
-              )}
-              {onOpenHierarchy && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={onOpenHierarchy}
-                    className="font-semibold text-[#0B2A4A] hover:underline"
-                  >
-                    View Full Officer Hierarchy →
-                  </button>
-                </>
-              )}
+                </span>
+                {activeCommandChain.directReports.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      Oversees:{' '}
+                      <strong className="text-slate-900">
+                        {activeCommandChain.directReports.length} direct{' '}
+                        {activeCommandChain.directReports.length === 1 ? 'officer' : 'officers'}
+                      </strong>
+                    </span>
+                  </>
+                )}
+                {onOpenHierarchy && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={onOpenHierarchy}
+                      className="font-semibold text-[#0B2A4A] hover:underline"
+                    >
+                      View Full Officer Hierarchy →
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="space-y-1">
+              <p className="text-xs text-slate-500">
+                {isCitizenView
+                  ? 'Public Transparency · Live Mode'
+                  : 'Officer Operations Desk · Live Mode'}
+              </p>
+              <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+                No Verified Live Officers Yet
+              </h1>
+              <p className="text-sm text-slate-600">
+                All demo officers are turned off in Real-Time Data mode. Approve officer
+                registrations in Directory → Officer Verifications to activate live officer queues.
+              </p>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-3">
-            {canSelectOfficerToView && (
+            {canSelectOfficerToView && activeOfficer && officers.some((o) => o.active) && (
               <div>
                 <label
                   htmlFor={isCitizenView ? 'public-officer-browse-select' : 'officer-persona-select'}
@@ -403,15 +446,17 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
               </button>
             </div>
             <span className="text-[11px] text-slate-500">
-              {isCitizenView
-                ? `Public read-only view of works supervised by ${activeOfficer.fullName}`
-                : queueScope === 'MY_JURISDICTION'
-                  ? `Scoped to ${describeOfficerJurisdiction(activeOfficer)} (Full Control)`
-                  : queueScope === 'ASSIGNED_TO_ME'
-                    ? `Direct assignments for ${activeOfficer.fullName}`
-                    : viewerRole === 'admin'
-                      ? 'Administrator cross-district oversight'
-                      : 'Other jurisdictions are read-only & escalate-only'}
+              {!activeOfficer
+                ? 'Showing live records across all districts'
+                : isCitizenView
+                  ? `Public read-only view of works supervised by ${activeOfficer.fullName}`
+                  : queueScope === 'MY_JURISDICTION'
+                    ? `Scoped to ${describeOfficerJurisdiction(activeOfficer)} (Full Control)`
+                    : queueScope === 'ASSIGNED_TO_ME'
+                      ? `Direct assignments for ${activeOfficer.fullName}`
+                      : viewerRole === 'admin'
+                        ? 'Administrator cross-district oversight'
+                        : 'Other jurisdictions are read-only & escalate-only'}
             </span>
           </div>
 
@@ -507,6 +552,7 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
                             {c.requiresImmediateSafetyReview ? ' · SAFETY FLAG' : ''}
                             {!isCitizenView &&
                             viewerRole !== 'admin' &&
+                            activeOfficer &&
                             !isComplaintInOfficerJurisdiction(c, activeOfficer)
                               ? ' · OTHER JURISDICTION (VIEW & ESCALATE ONLY)'
                               : ''}
@@ -554,8 +600,9 @@ export const OfficerDeskView: React.FC<Props> = ({ onSelectComplaint, onOpenHier
                         No complaints currently match this area filter.
                       </p>
                       <p className="text-xs text-slate-500 mt-1">
-                        Reports filed for {describeOfficerJurisdiction(activeOfficer)} will route here
-                        automatically.
+                        {activeOfficer
+                          ? `Reports filed for ${describeOfficerJurisdiction(activeOfficer)} will route here automatically.`
+                          : 'Live complaints submitted by registered citizens will appear here in real time.'}
                       </p>
                     </td>
                   </tr>

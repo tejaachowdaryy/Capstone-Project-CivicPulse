@@ -514,7 +514,8 @@ export async function acknowledgeEscalationInCloud(escalation: EscalationRecord)
 export async function persistConfigAndAuditToCloud(
   config: SystemConfig,
   auditEntry: AuditLogEntry,
-  readinessChecklist?: ReadinessChecklistItem[]
+  readinessChecklist?: ReadinessChecklistItem[],
+  liveDataOnly?: boolean
 ): Promise<void> {
   const user = auth.currentUser;
   if (!user) return;
@@ -535,8 +536,11 @@ export async function persistConfigAndAuditToCloud(
     if (readinessChecklist) {
       payload.readinessChecklist = readinessChecklist.slice(0, 30);
     }
+    if (typeof liveDataOnly === 'boolean') {
+      payload.liveDataOnly = liveDataOnly;
+    }
 
-    await setDoc(doc(db, 'systemConfig', config.configId), payload);
+    await setDoc(doc(db, 'systemConfig', config.configId), payload, { merge: true });
 
     await setDoc(doc(db, 'auditLogs', auditEntry.logId), {
       logId: auditEntry.logId,
@@ -551,6 +555,25 @@ export async function persistConfigAndAuditToCloud(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `systemConfig/${config.configId}`);
+  }
+}
+
+export async function persistLiveDataOnlyToCloud(liveDataOnly: boolean): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  try {
+    await setDoc(
+      doc(db, 'systemConfig', 'default'),
+      {
+        configId: 'default',
+        liveDataOnly,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Non-admin or offline fallback; local preference still applies immediately
   }
 }
 
@@ -808,10 +831,55 @@ export function subscribeToCloudOfficerApplications(
 }
 
 /**
+ * Real-time listener for registered live citizen profiles (Admin & Officer access per Firestore rules).
+ */
+export function subscribeToCloudCitizens(
+  verifiedRole: VerifiedAuthRole,
+  onData: (citizens: CitizenProfile[]) => void,
+  onError: (msg: string) => void
+): Unsubscribe {
+  if (verifiedRole !== 'admin' && verifiedRole !== 'officer') {
+    return () => {};
+  }
+  const q = query(collection(db, 'citizens'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          citizenId: String(data.citizenId ?? d.id),
+          uid: String(data.uid ?? ''),
+          fullName: String(data.fullName ?? 'Registered Citizen'),
+          preferredLanguage: data.preferredLanguage === 'te' ? 'te' : 'en',
+          pincode: typeof data.pincode === 'string' ? data.pincode : '',
+          district: String(data.district ?? ''),
+          municipality: String(data.municipality ?? ''),
+          ward: String(data.ward ?? ''),
+          registrationDate: String(data.registrationDate ?? new Date().toISOString().slice(0, 10)),
+          email: 'Protected in Firestore /private',
+          mobile: 'Protected in Firestore /private',
+          isDemoData: Boolean(data.isDemoData ?? false),
+        } satisfies CitizenProfile;
+      });
+      onData(items);
+    },
+    (error) => {
+      onError(error.message || 'Unable to stream live citizen profiles from Firestore.');
+    }
+  );
+}
+
+/**
  * Real-time listener for shared SLA / ETR governance configuration.
  */
 export function subscribeToCloudSystemConfig(
-  onData: (partial: Partial<SystemConfig> & { readinessChecklist?: ReadinessChecklistItem[] }) => void
+  onData: (
+    partial: Partial<SystemConfig> & {
+      readinessChecklist?: ReadinessChecklistItem[];
+      liveDataOnly?: boolean;
+    }
+  ) => void
 ): Unsubscribe {
   return onSnapshot(
     doc(db, 'systemConfig', 'default'),
@@ -831,6 +899,7 @@ export function subscribeToCloudSystemConfig(
         readinessChecklist: Array.isArray(data.readinessChecklist)
           ? (data.readinessChecklist as ReadinessChecklistItem[])
           : undefined,
+        liveDataOnly: typeof data.liveDataOnly === 'boolean' ? data.liveDataOnly : undefined,
       });
     },
     () => {

@@ -1079,8 +1079,114 @@ test('Same-village / area complaints are visible to all citizens in that area an
   assert.equal(chain.districtOfficer?.district, 'NTR District');
 });
 
+test('Real-Time Data Only turns off EVERY demo citizen, officer, complaint, escalation, alert, and audit log', async () => {
+  const {
+    filterCitizensForLiveMode,
+    filterOfficersForLiveMode,
+    filterComplaintsForLiveMode,
+    filterEscalationsForLiveMode,
+    filterNotificationsForLiveMode,
+    filterAuditLogsForLiveMode,
+  } = await import('./priorityAndSurgeEngine');
+  const { buildInitialDemoState, DEMO_CITIZENS, DEMO_OFFICERS } = await import('../data/demoSeed');
 
+  const demoSeed = buildInitialDemoState();
 
+  const liveCitizen: CitizenProfile = {
+    citizenId: 'CIT-LIVE-01',
+    uid: 'firebase-uid-citizen-1',
+    fullName: 'Kiran Kumar',
+    preferredLanguage: 'en',
+    pincode: '520010',
+    district: 'NTR District',
+    municipality: 'Vijayawada Central',
+    ward: 'Ward 14',
+    registrationDate: '2026-12-10',
+    email: 'kiran@example.com',
+    mobile: '+91-9848011223',
+    isDemoData: false,
+  };
 
+  const liveOfficer: OfficerProfile = {
+    officerId: 'OFF-LIVE-01',
+    employeeId: 'AP-2026-001',
+    uid: 'firebase-uid-officer-1',
+    fullName: 'Smt. Lavanya Devi',
+    designation: 'Ward Officer',
+    department: 'Water Supply',
+    adminLevel: 'ward',
+    pincode: '520010',
+    district: 'NTR District',
+    municipality: 'Vijayawada Central',
+    ward: 'Ward 14',
+    privateContact: { email: 'lavanya@gov.in', mobile: '+91-9848099999', officePhone: '0866-222222' },
+    active: true,
+    isDemoData: false,
+  };
 
+  const liveComplaint = makeComplaint({
+    complaintId: 'CMP-LIVE-9001',
+    ownerUid: 'firebase-uid-citizen-1',
+    citizenId: 'CIT-LIVE-01',
+    isDemoData: false,
+  });
 
+  const liveEscalation: EscalationRecord = {
+    escalationId: 'ESC-LIVE-9001',
+    complaintId: 'CMP-LIVE-9001',
+    ownerUid: 'firebase-uid-citizen-1',
+    department: liveComplaint.department,
+    district: liveComplaint.district,
+    municipality: liveComplaint.municipality,
+    ward: liveComplaint.ward,
+    fromLevel: 'ward',
+    toLevel: 'municipal',
+    reason: 'Real SLA escalation',
+    triggerType: 'sla_response_breach',
+    initiatedByName: 'CivicPulse Escalation Engine',
+    initiatedByRole: 'System Policy',
+    receivingOfficerId: 'OFF-LIVE-01',
+    receivingOfficerName: 'Smt. Lavanya Devi',
+    receivingOfficerDesignation: 'Ward Officer',
+    status: 'Pending',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    ackDueAt: '2026-12-10T16:00:00.000Z',
+    currentAction: 'Pending review',
+    breachKey: 'CMP-LIVE-9001:sla_response_breach:municipal',
+    isDemoData: false,
+  };
+
+  // With only demo data and liveDataOnly = true, EVERY collection is 0
+  assert.equal(filterCitizensForLiveMode(DEMO_CITIZENS, true).length, 0);
+  assert.equal(filterOfficersForLiveMode(DEMO_OFFICERS, true).length, 0);
+  assert.equal(filterComplaintsForLiveMode(demoSeed.complaints, true).length, 0);
+  assert.equal(filterEscalationsForLiveMode(demoSeed.escalations, demoSeed.complaints, true).length, 0);
+  assert.equal(filterNotificationsForLiveMode(demoSeed.notifications, demoSeed.complaints, true).length, 0);
+  assert.equal(filterAuditLogsForLiveMode(demoSeed.auditLogs, true).length, 0);
+
+  // With mixed demo + live data and liveDataOnly = true, ONLY live records remain
+  assert.deepEqual(
+    filterCitizensForLiveMode([...DEMO_CITIZENS, liveCitizen], true).map((c) => c.citizenId),
+    ['CIT-LIVE-01']
+  );
+  assert.deepEqual(
+    filterOfficersForLiveMode([...DEMO_OFFICERS, liveOfficer], true).map((o) => o.officerId),
+    ['OFF-LIVE-01']
+  );
+  assert.deepEqual(
+    filterComplaintsForLiveMode([...demoSeed.complaints, liveComplaint], true).map((c) => c.complaintId),
+    ['CMP-LIVE-9001']
+  );
+  assert.deepEqual(
+    filterEscalationsForLiveMode(
+      [...demoSeed.escalations, liveEscalation],
+      [...demoSeed.complaints, liveComplaint],
+      true
+    ).map((e) => e.escalationId),
+    ['ESC-LIVE-9001']
+  );
+
+  // When liveDataOnly = false, demo records remain visible for sandbox exploration
+  assert.equal(filterCitizensForLiveMode(DEMO_CITIZENS, false).length, DEMO_CITIZENS.length);
+  assert.equal(filterOfficersForLiveMode(DEMO_OFFICERS, false).length, DEMO_OFFICERS.length);
+});

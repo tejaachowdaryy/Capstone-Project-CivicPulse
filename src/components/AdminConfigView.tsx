@@ -136,7 +136,7 @@ export const AdminConfigView: React.FC = () => {
           {!isAdmin && (
             <div className="inline-flex items-center gap-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-md">
               <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              Read-only mode — switch to Administrator role to save changes
+              Read-only mode — sign in as an Administrator (L4) to save changes
             </div>
           )}
         </div>
@@ -187,8 +187,9 @@ export const AdminConfigView: React.FC = () => {
               Illustrative ETR Baseline Durations (Days)
             </h2>
             <p className="text-xs text-slate-500">
-              Rule-based initial baseline before workload, staff/equipment availability, and status
-              adjustments. Clearly labelled illustrative demo values.
+              {liveDataOnly
+                ? 'Admin-configured initial baseline durations before workload, staff/equipment availability, and status adjustments.'
+                : 'Rule-based initial baseline before workload, staff/equipment availability, and status adjustments. Clearly labelled illustrative values.'}
             </p>
           </div>
 
@@ -623,35 +624,49 @@ export const AdminConfigView: React.FC = () => {
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200">
             <h2 className="text-base font-semibold text-slate-900">
-              Manage Officer Status & Designations (DEMO DATA)
+              {liveDataOnly
+                ? 'Manage Verified Officer Status & Designations'
+                : 'Manage Officer Status & Designations'}
             </h2>
           </div>
-          <ul className="divide-y divide-slate-200">
-            {officers.map((off) => (
-              <li
-                key={off.officerId}
-                className="px-6 py-4 flex flex-wrap items-center justify-between gap-4"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    {off.fullName} — {off.designation}
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    <span className="font-mono">{off.employeeId}</span> · {off.department} · Level:{' '}
-                    {off.adminLevel} · {off.municipality}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={!isAdmin}
-                  onClick={() => handleToggleOfficerActive(off)}
-                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+          {officers.length === 0 ? (
+            <div className="px-6 py-8 text-center space-y-1">
+              <p className="text-sm font-medium text-slate-800">
+                No verified live officers yet.
+              </p>
+              <p className="text-xs text-slate-500">
+                All demo officers are turned off in Real-Time Data mode. Approve officer
+                registrations in Directory → Officer Verifications to populate this roster.
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-slate-200">
+              {officers.map((off) => (
+                <li
+                  key={off.officerId}
+                  className="px-6 py-4 flex flex-wrap items-center justify-between gap-4"
                 >
-                  {off.active ? 'Set Inactive' : 'Set Active'}
-                </button>
-              </li>
-            ))}
-          </ul>
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      {off.fullName} — {off.designation}
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      <span className="font-mono">{off.employeeId}</span> · {off.department} · Level:{' '}
+                      {off.adminLevel} · {off.municipality}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isAdmin}
+                    onClick={() => handleToggleOfficerActive(off)}
+                    className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {off.active ? 'Set Inactive' : 'Set Active'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
 
@@ -731,12 +746,14 @@ export const AdminConfigView: React.FC = () => {
                 <p className="text-sm font-semibold text-slate-900">
                   {firebaseUser
                     ? `Verified (${verifiedRole ?? 'citizen'})`
-                    : 'Google Auth Ready (Demo Mode)'}
+                    : liveDataOnly
+                      ? 'Sign In Required (Live Mode)'
+                      : 'Google Auth Ready (Demo Mode)'}
                 </p>
                 <p className="font-mono text-[11px] text-slate-500 truncate">
                   {firebaseUser?.email
                     ? formatAccountIdentifierForDisplay(firebaseUser.email)
-                    : 'Sign in via Header > Sign In'}
+                    : 'Sign in via Header > Account'}
                 </p>
               </div>
 
@@ -753,12 +770,18 @@ export const AdminConfigView: React.FC = () => {
               </div>
 
               <div className="space-y-1">
-                <p className="text-slate-500">Genuine vs Demo Isolation</p>
+                <p className="text-slate-500">
+                  {liveDataOnly ? 'Real-Time Data Mode' : 'Genuine vs Demo Isolation'}
+                </p>
                 <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {genuineComplaintCount} Genuine · {demoComplaintCount} Demo
+                  {liveDataOnly
+                    ? `${genuineComplaintCount} Live · All Demo Off`
+                    : `${genuineComplaintCount} Genuine · ${demoComplaintCount} Demo`}
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Demo records excluded from ETR history
+                  {liveDataOnly
+                    ? 'Demo citizens, officers, alerts & sandbox disabled'
+                    : 'Demo records excluded from ETR history'}
                 </p>
               </div>
             </div>
@@ -777,19 +800,20 @@ export const AdminConfigView: React.FC = () => {
               </div>
               <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-800 cursor-pointer">
                 <input
+                  id="live-data-only-toggle"
                   type="checkbox"
                   checked={liveDataOnly}
                   onChange={(e) => {
                     setLiveDataOnly(e.target.checked);
                     setSavedNotice(
                       e.target.checked
-                        ? 'Live Real-Time Mode enabled: synthetic DEMO DATA complaints & escalations are hidden.'
+                        ? 'Real-Time Data Only enabled: all demo citizens, officers, complaints, escalations, alerts, audit logs, and login sandbox are now OFF.'
                         : 'Demo Sandbox + Live Mode restored: seeded demo examples are visible alongside live records.'
                     );
                   }}
                   className="rounded border-slate-300 text-[#0B2A4A] focus:ring-blue-600"
                 />
-                <span>Live Real-Time Data Only (Hide Demo Records)</span>
+                <span>Live Real-Time Data Only (Turn All Demo Off)</span>
               </label>
             </div>
           </section>
@@ -952,29 +976,38 @@ export const AdminConfigView: React.FC = () => {
               Export Audit CSV
             </button>
           </div>
-          <ul className="divide-y divide-slate-200">
-            {auditLogs.map((log) => (
-              <li key={log.logId} className="px-6 py-4 space-y-1">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="text-sm font-semibold text-slate-900">
-                    {log.section} — <span className="font-mono text-xs text-slate-500">{log.logId}</span>
+          {auditLogs.length === 0 ? (
+            <div className="px-6 py-8 text-center space-y-1">
+              <p className="text-sm font-medium text-slate-800">No live audit log entries yet.</p>
+              <p className="text-xs text-slate-500">
+                Governance configuration changes and officer approvals will be recorded here automatically.
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-slate-200">
+              {auditLogs.map((log) => (
+                <li key={log.logId} className="px-6 py-4 space-y-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900">
+                      {log.section} — <span className="font-mono text-xs text-slate-500">{log.logId}</span>
+                    </p>
+                    <time className="text-xs font-mono text-slate-500 tabular-nums">
+                      {formatCivicDate(log.timestamp, true)}
+                    </time>
+                  </div>
+                  <p className="text-sm text-slate-700">{log.summary}</p>
+                  {(log.previousValue || log.newValue) && (
+                    <p className="text-xs font-mono text-slate-600">
+                      {log.previousValue} → {log.newValue}
+                    </p>
+                  )}
+                  <p className="text-xs text-slate-500">
+                    Recorded by {log.actorName} ({log.actorRole})
                   </p>
-                  <time className="text-xs font-mono text-slate-500 tabular-nums">
-                    {formatCivicDate(log.timestamp, true)}
-                  </time>
-                </div>
-                <p className="text-sm text-slate-700">{log.summary}</p>
-                {(log.previousValue || log.newValue) && (
-                  <p className="text-xs font-mono text-slate-600">
-                    {log.previousValue} → {log.newValue}
-                  </p>
-                )}
-                <p className="text-xs text-slate-500">
-                  Recorded by {log.actorName} ({log.actorRole})
-                </p>
-              </li>
-            ))}
-          </ul>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
     </div>

@@ -133,66 +133,75 @@ export const IdentityDirectoryView: React.FC<Props> = ({ onOpenOfficerDesk }) =>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
-                {officers.map((off) => {
-                  const contact = getRedactedOfficerContact(
-                    off,
-                    viewerRole,
-                    viewerRole === 'ward_officer' ? activeOfficer.officerId : null
-                  );
-                  return (
-                    <tr key={off.officerId} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-4 align-top">
-                        <p className="font-semibold text-slate-900">{off.fullName}</p>
-                        <p className="text-xs font-mono text-slate-500">
-                          {off.employeeId} · {off.isDemoData ? 'DEMO DATA' : 'VERIFIED'}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 align-top">
-                        <p className="font-medium text-slate-900">{off.designation}</p>
-                        <p className="text-xs text-slate-600">{off.department}</p>
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-xs text-slate-700">
-                        <p className="font-medium">
-                          {getAdminLevelLabel(off.adminLevel)}
-                          {off.pincode ? (
-                            <span className="ml-1.5 font-mono text-[#0B2A4A]">
-                              · PIN {off.pincode}
-                            </span>
-                          ) : null}
-                        </p>
-                        <p className="text-slate-500">
-                          {off.ward ? `${off.ward}, ` : ''}
-                          {off.municipality}, {off.district}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-xs">
-                        <span
-                          className={
-                            off.active
-                              ? 'text-emerald-700 font-semibold'
-                              : 'text-slate-500 font-medium'
-                          }
-                        >
-                          {off.active ? 'Available · Active' : 'Unavailable'}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-xs font-mono">
-                        {contact.isRedacted ? (
-                          <span className="inline-flex items-center gap-1.5 text-slate-500 font-sans">
-                            <Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            {contact.email}
+                {officers.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 px-6 text-center text-xs text-slate-500">
+                      No verified live officers available yet. Administrators can approve officer
+                      applications under Officer Verifications.
+                    </td>
+                  </tr>
+                ) : (
+                  officers.map((off) => {
+                    const contact = getRedactedOfficerContact(
+                      off,
+                      viewerRole,
+                      viewerRole === 'ward_officer' ? activeOfficer?.officerId ?? null : null
+                    );
+                    return (
+                      <tr key={off.officerId} className="hover:bg-slate-50/70">
+                        <td className="py-3.5 px-4 align-top">
+                          <p className="font-semibold text-slate-900">{off.fullName}</p>
+                          <p className="text-xs font-mono text-slate-500">
+                            {off.employeeId} · {off.isDemoData ? 'DEMO DATA' : 'VERIFIED'}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 align-top">
+                          <p className="font-medium text-slate-900">{off.designation}</p>
+                          <p className="text-xs text-slate-600">{off.department}</p>
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-xs text-slate-700">
+                          <p className="font-medium">
+                            {getAdminLevelLabel(off.adminLevel)}
+                            {off.pincode ? (
+                              <span className="ml-1.5 font-mono text-[#0B2A4A]">
+                                · PIN {off.pincode}
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="text-slate-500">
+                            {off.ward ? `${off.ward}, ` : ''}
+                            {off.municipality}, {off.district}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-xs">
+                          <span
+                            className={
+                              off.active
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-slate-500 font-medium'
+                            }
+                          >
+                            {off.active ? 'Available · Active' : 'Unavailable'}
                           </span>
-                        ) : (
-                          <div className="space-y-0.5 text-slate-700">
-                            <p>{contact.email}</p>
-                            <p>{contact.mobile}</p>
-                            <p className="text-slate-500">Office: {contact.officePhone}</p>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-xs font-mono">
+                          {contact.isRedacted ? (
+                            <span className="inline-flex items-center gap-1.5 text-slate-500 font-sans">
+                              <Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              {contact.email}
+                            </span>
+                          ) : (
+                            <div className="space-y-0.5 text-slate-700">
+                              <p>{contact.email}</p>
+                              <p>{contact.mobile}</p>
+                              <p className="text-slate-500">Office: {contact.officePhone}</p>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -212,53 +221,62 @@ export const IdentityDirectoryView: React.FC<Props> = ({ onOpenOfficerDesk }) =>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
-                {citizens.map((cit) => {
-                  const contact = getRedactedCitizenContact(
-                    cit,
-                    viewerRole,
-                    viewerRole === 'citizen' ? activeCitizen.citizenId : null
-                  );
-                  return (
-                    <tr key={cit.citizenId} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-4 align-top">
-                        <p className="font-semibold text-slate-900">{cit.fullName}</p>
-                        <p className="text-xs font-mono text-slate-500">
-                          {cit.citizenId} · {cit.isDemoData ? 'DEMO DATA' : 'REGISTERED'}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-xs text-slate-700">
-                        <p className="font-medium">
-                          {cit.ward}, {cit.municipality}
-                        </p>
-                        <p className="text-slate-500">
-                          {cit.district}
-                          {cit.pincode ? (
-                            <span className="ml-1.5 font-mono text-[#0B2A4A]">
-                              · PIN {cit.pincode}
+                {citizens.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-10 px-6 text-center text-xs text-slate-500">
+                      No live registered citizens yet. Citizens who register or sign in will appear
+                      here in real time.
+                    </td>
+                  </tr>
+                ) : (
+                  citizens.map((cit) => {
+                    const contact = getRedactedCitizenContact(
+                      cit,
+                      viewerRole,
+                      viewerRole === 'citizen' ? activeCitizen.citizenId : null
+                    );
+                    return (
+                      <tr key={cit.citizenId} className="hover:bg-slate-50/70">
+                        <td className="py-3.5 px-4 align-top">
+                          <p className="font-semibold text-slate-900">{cit.fullName}</p>
+                          <p className="text-xs font-mono text-slate-500">
+                            {cit.citizenId} · {cit.isDemoData ? 'DEMO DATA' : 'REGISTERED'}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-xs text-slate-700">
+                          <p className="font-medium">
+                            {cit.ward}, {cit.municipality}
+                          </p>
+                          <p className="text-slate-500">
+                            {cit.district}
+                            {cit.pincode ? (
+                              <span className="ml-1.5 font-mono text-[#0B2A4A]">
+                                · PIN {cit.pincode}
+                              </span>
+                            ) : null}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-xs text-slate-700 tabular-nums">
+                          <p>{cit.preferredLanguage === 'te' ? 'Telugu (తెలుగు)' : 'English'}</p>
+                          <p className="text-slate-500">Registered {cit.registrationDate}</p>
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-xs font-mono">
+                          {contact.isRedacted ? (
+                            <span className="inline-flex items-center gap-1.5 text-slate-500 font-sans">
+                              <Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                              {contact.email}
                             </span>
-                          ) : null}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-xs text-slate-700 tabular-nums">
-                        <p>{cit.preferredLanguage === 'te' ? 'Telugu (తెలుగు)' : 'English'}</p>
-                        <p className="text-slate-500">Registered {cit.registrationDate}</p>
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-xs font-mono">
-                        {contact.isRedacted ? (
-                          <span className="inline-flex items-center gap-1.5 text-slate-500 font-sans">
-                            <Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                            {contact.email}
-                          </span>
-                        ) : (
-                          <div className="space-y-0.5 text-slate-700">
-                            <p>{contact.email}</p>
-                            <p className="text-slate-500">{contact.mobile}</p>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                          ) : (
+                            <div className="space-y-0.5 text-slate-700">
+                              <p>{contact.email}</p>
+                              <p className="text-slate-500">{contact.mobile}</p>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

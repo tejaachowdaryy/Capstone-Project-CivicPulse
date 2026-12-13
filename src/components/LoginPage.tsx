@@ -111,6 +111,7 @@ export const LoginPage: React.FC<Props> = ({ onEnterPortal }) => {
     setLanguage,
     config,
     officers,
+    liveDataOnly,
     handleGoogleSignIn,
     signInWithEmailAccount,
     registerCitizenAccount,
@@ -938,41 +939,51 @@ export const LoginPage: React.FC<Props> = ({ onEnterPortal }) => {
                 </form>
               )}
 
-              {/* Compact Demo Sandbox Access Band */}
-              <div className="pt-5 border-t border-slate-200 space-y-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-semibold text-slate-900">
-                      Preview Portal Without Login (Demo Sandbox)
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Test any citizen or officer tier immediately with sample district data.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onEnterPortal('citizen')}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B2A4A] hover:underline whitespace-nowrap"
-                  >
-                    <span>Continue as Guest</span>
-                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                  {DEMO_QUICK_ROLES.map((item) => (
+              {/* Compact Demo Sandbox Access Band (hidden completely when Real-Time Data Only is enabled) */}
+              {!liveDataOnly ? (
+                <div className="pt-5 border-t border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900">
+                        Preview Portal Without Login (Demo Sandbox)
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Test any citizen or officer tier immediately with sample district data.
+                      </p>
+                    </div>
                     <button
-                      key={item.role}
                       type="button"
-                      onClick={() => onEnterPortal(item.role)}
-                      className="px-2.5 py-2 text-left bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+                      onClick={() => onEnterPortal('citizen')}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B2A4A] hover:underline whitespace-nowrap"
                     >
-                      <p className="text-xs font-semibold text-slate-900 truncate">{item.label}</p>
-                      <p className="text-[11px] text-slate-500 truncate">{item.sub}</p>
+                      <span>Continue as Guest</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
-                  ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {DEMO_QUICK_ROLES.map((item) => (
+                      <button
+                        key={item.role}
+                        type="button"
+                        onClick={() => onEnterPortal(item.role)}
+                        className="px-2.5 py-2 text-left bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+                      >
+                        <p className="text-xs font-semibold text-slate-900 truncate">{item.label}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{item.sub}</p>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="pt-4 border-t border-slate-200">
+                  <p className="text-xs text-slate-600">
+                    <strong className="text-slate-900">Real-Time Data Mode Active:</strong> Demo
+                    Sandbox access is disabled. Sign in with verified Citizen, Officer, or
+                    Administrator credentials to access live records.
+                  </p>
+                </div>
+              )}
             </div>
           </section>
 

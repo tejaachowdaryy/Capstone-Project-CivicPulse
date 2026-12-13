@@ -61,6 +61,7 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onReturnToLog
     viewerRole,
     activeCitizen,
     activeOfficer,
+    liveDataOnly,
     cloudError,
     handleGoogleSignIn,
     handleGoogleSignOut,
@@ -436,7 +437,11 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onReturnToLog
                           <span>Locked Session Role: {roleAccess.roleDisplayLabel}</span>
                         </div>
                         <span className="text-[11px] font-mono text-slate-500">
-                          {firebaseUser ? 'VERIFIED SESSION' : 'DEMO SANDBOX'}
+                          {firebaseUser
+                            ? 'VERIFIED SESSION'
+                            : liveDataOnly
+                              ? 'LIVE DATA MODE'
+                              : 'DEMO SANDBOX'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 leading-relaxed">{scopeText}</p>
@@ -448,8 +453,13 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onReturnToLog
                                 activeCitizen.pincode ? ` · PIN ${activeCitizen.pincode}` : ''
                               })`
                             : viewerRole === 'admin'
-                              ? firebaseUser?.displayName || 'N. Chandrasekhar (Administrator)'
-                              : `${activeOfficer.fullName} (${activeOfficer.designation})`}
+                              ? firebaseUser?.displayName ||
+                                (liveDataOnly
+                                  ? 'Portal Administrator'
+                                  : 'N. Chandrasekhar (Administrator)')
+                              : activeOfficer
+                                ? `${activeOfficer.fullName} (${activeOfficer.designation})`
+                                : 'Pending Officer Verification'}
                         </strong>
                       </p>
                       <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
@@ -863,17 +873,21 @@ export const AuthAccountModal: React.FC<Props> = ({ open, onClose, onReturnToLog
 
           {/* Footer controls */}
           <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                resetDemoData();
-                onClose();
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 py-2"
-            >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              Reset Demo Dataset
-            </button>
+            {!liveDataOnly ? (
+              <button
+                type="button"
+                onClick={() => {
+                  resetDemoData();
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 py-2"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                Reset Demo Dataset
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500">Real-Time Data Only active</span>
+            )}
             <button
               type="button"
               onClick={onClose}

@@ -6,6 +6,7 @@ import type {
   Complaint,
   ComplaintCategory,
   Department,
+  EscalationRecord,
   OfficerProfile,
   Severity,
   SurgeAlert,
@@ -537,6 +538,84 @@ export function filterAuditLogsForLiveMode(
       !entry.isDemoData &&
       !entry.logId.startsWith('AUD-DEMO-') &&
       entry.actorUid !== 'demo-admin'
+  );
+}
+
+/**
+ * Filters out all seeded/demo citizen profiles whenever Real-Time Data Only mode is enabled.
+ */
+export function filterCitizensForLiveMode(
+  citizens: CitizenProfile[],
+  liveDataOnly: boolean
+): CitizenProfile[] {
+  if (!liveDataOnly) return citizens;
+  return citizens.filter(
+    (c) =>
+      !c.isDemoData &&
+      !c.citizenId.startsWith('CIT-DEMO-') &&
+      !c.uid.startsWith('demo-')
+  );
+}
+
+/**
+ * Filters out all seeded/demo officer profiles whenever Real-Time Data Only mode is enabled.
+ */
+export function filterOfficersForLiveMode(
+  officers: OfficerProfile[],
+  liveDataOnly: boolean
+): OfficerProfile[] {
+  if (!liveDataOnly) return officers;
+  return officers.filter(
+    (o) =>
+      !o.isDemoData &&
+      !o.officerId.startsWith('OFF-DEMO-') &&
+      !o.employeeId.startsWith('EMP-DEMO-') &&
+      !o.uid.startsWith('demo-')
+  );
+}
+
+/**
+ * Filters out all seeded/demo complaints whenever Real-Time Data Only mode is enabled.
+ */
+export function filterComplaintsForLiveMode(
+  complaints: Complaint[],
+  liveDataOnly: boolean
+): Complaint[] {
+  if (!liveDataOnly) return complaints;
+  return complaints.filter(
+    (c) =>
+      !c.isDemoData &&
+      !c.citizenId.startsWith('CIT-DEMO-') &&
+      !c.ownerUid.startsWith('demo-')
+  );
+}
+
+/**
+ * Filters out all seeded/demo escalations (and escalations linked to demo complaints)
+ * whenever Real-Time Data Only mode is enabled.
+ */
+export function filterEscalationsForLiveMode(
+  escalations: EscalationRecord[],
+  allComplaints: Pick<Complaint, 'complaintId' | 'isDemoData' | 'citizenId' | 'ownerUid'>[],
+  liveDataOnly: boolean
+): EscalationRecord[] {
+  if (!liveDataOnly) return escalations;
+  const demoComplaintIds = new Set(
+    allComplaints
+      .filter(
+        (c) =>
+          c.isDemoData ||
+          c.citizenId.startsWith('CIT-DEMO-') ||
+          c.ownerUid.startsWith('demo-')
+      )
+      .map((c) => c.complaintId)
+  );
+  return escalations.filter(
+    (e) =>
+      !e.isDemoData &&
+      !e.escalationId.startsWith('ESC-DEMO-') &&
+      !e.receivingOfficerId.startsWith('OFF-DEMO-') &&
+      !demoComplaintIds.has(e.complaintId)
   );
 }
 

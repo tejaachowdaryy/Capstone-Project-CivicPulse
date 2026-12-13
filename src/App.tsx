@@ -68,6 +68,7 @@ const CivicPulseShell: React.FC = () => {
     notifications,
     firebaseUser,
     verifiedRole,
+    liveDataOnly,
     handleGoogleSignOut,
     markNotificationRead,
   } = useCivicStore();
@@ -210,8 +211,8 @@ const CivicPulseShell: React.FC = () => {
     viewerRole === 'citizen'
       ? activeCitizen.fullName
       : viewerRole === 'admin'
-        ? firebaseUser?.displayName || 'N. Chandrasekhar'
-        : activeOfficer.fullName;
+        ? firebaseUser?.displayName || (liveDataOnly ? 'Portal Administrator' : 'N. Chandrasekhar')
+        : activeOfficer?.fullName ?? (firebaseUser?.displayName || 'Government Officer');
 
   const activeIdentityId =
     viewerRole === 'citizen'
@@ -219,8 +220,10 @@ const CivicPulseShell: React.FC = () => {
       : viewerRole === 'admin'
         ? verifiedRole === 'admin'
           ? 'Verified Admin'
-          : 'Demo Admin'
-        : activeOfficer.employeeId;
+          : liveDataOnly
+            ? 'Live Admin'
+            : 'Demo Admin'
+        : activeOfficer?.employeeId ?? 'Pending Verification';
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] text-slate-900 flex flex-col">
@@ -553,7 +556,11 @@ const CivicPulseShell: React.FC = () => {
             <p className="font-medium text-slate-700">
               {t(language, 'appTitle')} — Public Grievance & Redressal Portal
             </p>
-            <p>{t(language, 'demoDataNotice')}</p>
+            <p>
+              {liveDataOnly
+                ? 'Live Real-Time Mode — Showing verified Firebase Firestore records only (all demo data disabled).'
+                : t(language, 'demoDataNotice')}
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-4">
             <p>ETR is an indicative estimate tracked separately from Official SLA deadlines.</p>
