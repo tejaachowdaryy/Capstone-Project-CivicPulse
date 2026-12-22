@@ -2,7 +2,7 @@
 
 **CivicPulse** is a full-stack municipal and rural civic grievance redressal platform built for transparent citizen reporting, automatic PIN-code and jurisdiction routing, dynamic Estimated Time to Resolution (ETR) tracking, and strict 4-tier officer escalation.
 
-Designed to replace scattered social-media complaints with structured public accountability, CivicPulse connects citizens, local field officers, municipal commissioners, district officials, and state administrators in one bilingual (**English & Telugu**) portal.
+Designed to replace scattered social-media complaints with structured public accountability, CivicPulse connects citizens, local field officers, municipal commissioners, district officials, and state administrators in one bilingual (**English & Telugu**) portal..
 
 ---
 
