@@ -7,7 +7,6 @@ Designed to replace scattered social-media complaints with structured public acc
 ---
 
 ## Key Features
-
 ### Citizen Portal
 - **Fast Bilingual Filing:** Submit grievances with photo evidence, category selection, and **English / Telugu voice-to-text dictation**.
 - **Automatic PIN-Code Routing:** Looks up Indian Postal PIN codes (`/api/location/pincode/:pincode`) and routes every complaint directly to the responsible local department officer.
